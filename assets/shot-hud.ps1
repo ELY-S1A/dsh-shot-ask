@@ -44,6 +44,7 @@ param(
     [switch]$SelfTestMenu,
     [switch]$SelfTestSettings,
     [switch]$SelfTestHistory,
+    [switch]$SelfTestClearCache,
     [switch]$SelfTestBatch,
     [switch]$SelfTestMulti,
     [int]$SelfTestAskSecs = 8
@@ -382,6 +383,7 @@ $script:miPicker = $null
 $script:miReset = $null
 $script:miSettings = $null
 $script:miHistory = $null
+$script:miClearCache = $null
 $script:miHide = $null
 $script:contextMenu = $null
 $script:capsuleRoot = $null
@@ -1415,6 +1417,7 @@ function Build-ContextMenu {
   <Separator/>
   <MenuItem x:Name="MiSettings" Header="设置…"/>
   <MenuItem x:Name="MiHistory" Header="历史记录…"/>
+  <MenuItem x:Name="MiClearCache" Header="清除缓存…"/>
   <MenuItem x:Name="MiHide" Header="收起胶囊"/>
 </ContextMenu>
 '@
@@ -1435,6 +1438,7 @@ function Build-ContextMenu {
     $script:miReset = $menu.FindName('MiReset')
     $script:miSettings = $menu.FindName('MiSettings')
     $script:miHistory = $menu.FindName('MiHistory')
+    $script:miClearCache = $menu.FindName('MiClearCache')
     $script:miHide = $menu.FindName('MiHide')
     if ($null -eq $script:miSingle) { $script:miSingle = $menu.Items[0] }
     if ($null -eq $script:miBatch) { $script:miBatch = $menu.Items[1] }
@@ -1444,7 +1448,8 @@ function Build-ContextMenu {
     if ($null -eq $script:miReset) { $script:miReset = $menu.Items[6] }
     if ($null -eq $script:miSettings) { $script:miSettings = $menu.Items[8] }
     if ($null -eq $script:miHistory) { $script:miHistory = $menu.Items[9] }
-    if ($null -eq $script:miHide) { $script:miHide = $menu.Items[10] }
+    if ($null -eq $script:miClearCache) { $script:miClearCache = $menu.Items[10] }
+    if ($null -eq $script:miHide) { $script:miHide = $menu.Items[11] }
 
     $script:miSingle.Add_Click({
         try { Set-Mode 'single' } catch { Log ("menu single ERROR: " + $_.Exception.Message) }
@@ -1500,6 +1505,16 @@ function Build-ContextMenu {
             })
         } catch {
             Log ("menu history click ERROR: " + $_.Exception.Message)
+        }
+    })
+    $script:miClearCache.Add_Click({
+        try {
+            Log 'menu: 清除缓存 clicked'
+            [void](Start-DelayedAction 160 {
+                try { Invoke-ClearCacheInteractive } catch { Log ("menu clear cache delayed ERROR: " + $_.Exception.Message) }
+            })
+        } catch {
+            Log ("menu clear cache click ERROR: " + $_.Exception.Message)
         }
     })
     $script:miHide.Add_Click({
@@ -2877,6 +2892,190 @@ function Set-SettingsStatus {
     } catch { }
 }
 
+# ----------------------------------------------------------------------------
+# 13c) 清除缓存：历史 + 截图（含多张列表）+ 临时状态
+# ----------------------------------------------------------------------------
+function Format-SizeText {
+    param([int64]$Bytes)
+    try {
+        if ($Bytes -ge 1048576) {
+            return ([math]::Round([double]$Bytes / 1048576.0, 2)).ToString([System.Globalization.CultureInfo]::InvariantCulture) + ' MB'
+        }
+        if ($Bytes -ge 1024) {
+            return ([math]::Round([double]$Bytes / 1024.0, 1)).ToString([System.Globalization.CultureInfo]::InvariantCulture) + ' KB'
+        }
+        return ([string]$Bytes) + ' B'
+    } catch { return ([string]$Bytes) + ' B' }
+}
+
+function Get-CacheSummary {
+    $s = @{ History = 0; HistoryFiles = 0; Shots = 0; Batch = 0; Temp = 0; Bytes = [int64]0 }
+    try { $s.History = @(Read-HistoryItems).Count } catch { }
+    try {
+        if ([System.IO.Directory]::Exists($script:HistoryDir)) {
+            foreach ($f in [System.IO.Directory]::GetFiles($script:HistoryDir)) {
+                try { $fi = [System.IO.FileInfo]::new($f); $s.HistoryFiles++; $s.Bytes += $fi.Length } catch { }
+            }
+        }
+    } catch { }
+    try {
+        foreach ($pat in @('_ask.png', '_ask-batch-*.png')) {
+            foreach ($f in [System.IO.Directory]::GetFiles($script:DataDir, $pat)) {
+                try { $fi = [System.IO.FileInfo]::new($f); $s.Shots++; $s.Bytes += $fi.Length } catch { }
+            }
+        }
+    } catch { }
+    try { $s.Batch = @($script:batch).Count } catch { }
+    try {
+        foreach ($name in @('ask.request', 'ask.text', 'answer-path', 'shot-state.json')) {
+            $p = Join-Path $script:DataDir $name
+            if ([System.IO.File]::Exists($p)) {
+                try { $fi = [System.IO.FileInfo]::new($p); $s.Temp++; $s.Bytes += $fi.Length } catch { }
+            }
+        }
+    } catch { }
+    return $s
+}
+
+# 真正执行清理（不弹框）。返回 @{ ok; message; history; files; bytes }
+function Invoke-ClearCache {
+    $res = @{ ok = $false; message = ''; history = 0; files = 0; bytes = [int64]0 }
+    try {
+        if ($script:closing) { $res.message = '正在关闭，稍后再试。'; return $res }
+        if ($script:pickBusy) { $res.message = '正在框选/截图，先完成或取消，再清缓存。'; return $res }
+        if ($script:askingSince -ne [DateTime]::MinValue) { $res.message = '正在等回答，等答案回来（或超时）后再清缓存。'; return $res }
+
+        $before = Get-CacheSummary
+        $files = 0
+        $bytes = [int64]0
+
+        # 1) 历史记录（json + history\ 截图副本）
+        try {
+            if ([System.IO.Directory]::Exists($script:HistoryDir)) {
+                foreach ($f in [System.IO.Directory]::GetFiles($script:HistoryDir)) {
+                    try {
+                        $fi = [System.IO.FileInfo]::new($f)
+                        $bytes += $fi.Length
+                        [System.IO.File]::Delete($f)
+                        $files++
+                    } catch { Log ("cache clear history file ERROR: " + $_.Exception.Message) }
+                }
+            }
+        } catch { Log ("cache clear history dir ERROR: " + $_.Exception.Message) }
+        try {
+            if ([System.IO.File]::Exists($script:HistoryFile)) {
+                $fi = [System.IO.FileInfo]::new($script:HistoryFile)
+                $bytes += $fi.Length
+                [System.IO.File]::Delete($script:HistoryFile)
+                $files++
+            }
+        } catch { Log ("cache clear history.json ERROR: " + $_.Exception.Message) }
+        $script:historyItems = @()
+
+        # 2) 多张列表（内存）+ 所有 _ask*.png
+        foreach ($p in @($script:batch)) {
+            try {
+                if ($p -and [System.IO.File]::Exists([string]$p)) {
+                    $fi = [System.IO.FileInfo]::new([string]$p)
+                    $bytes += $fi.Length
+                    [System.IO.File]::Delete([string]$p)
+                    $files++
+                }
+            } catch { Log ("cache clear batch file ERROR: " + $_.Exception.Message) }
+        }
+        try { $script:batch.Clear() } catch { }
+        foreach ($pat in @('_ask.png', '_ask-batch-*.png')) {
+            try {
+                foreach ($f in [System.IO.Directory]::GetFiles($script:DataDir, $pat)) {
+                    try {
+                        $fi = [System.IO.FileInfo]::new($f)
+                        $bytes += $fi.Length
+                        [System.IO.File]::Delete($f)
+                        $files++
+                    } catch { Log ("cache clear shot file ERROR: " + $_.Exception.Message) }
+                }
+            } catch { Log ("cache clear shot glob ERROR: " + $_.Exception.Message) }
+        }
+
+        # 3) 临时状态文件（下一轮会重建）
+        foreach ($name in @('ask.request', 'ask.text', 'answer-path', 'shot-state.json')) {
+            $p = Join-Path $script:DataDir $name
+            try {
+                if ([System.IO.File]::Exists($p)) {
+                    $fi = [System.IO.FileInfo]::new($p)
+                    $bytes += $fi.Length
+                    [System.IO.File]::Delete($p)
+                    $files++
+                }
+            } catch { Log ("cache clear temp ERROR: " + $_.Exception.Message) }
+        }
+
+        # 4) 内存里的本轮引用
+        $script:lastAskShots = @()
+        $script:lastAskTitle = ''
+        $script:AnswerFile = $null
+
+        # 5) 联动 UI：菜单发送状态、已开的历史窗口
+        try { Update-MenuState } catch { }
+        try { if ($null -ne $script:historyWin) { $script:historyWin.Close() } } catch { }
+
+        $msg = '已清除缓存：历史 ' + $before.History + ' 条、截图 ' + $before.Shots + ' 个、当前多张列表 ' + $before.Batch + ' 张、临时文件 ' + $before.Temp + ' 个；共删除 ' + $files + ' 个文件（' + (Format-SizeText $bytes) + '）。'
+        Log ('cache cleared: ' + $msg)
+        $res.ok = $true
+        $res.message = $msg
+        $res.history = $before.History
+        $res.files = $files
+        $res.bytes = $bytes
+        return $res
+    } catch {
+        $res.ok = $false
+        $res.message = ('清缓存失败：' + $_.Exception.Message)
+        Log ('cache clear ERROR: ' + $_.Exception.Message)
+        return $res
+    }
+}
+
+# 弹确认框 → 清 → 反馈（设置窗口里用状态文本，其它入口用 MessageBox）
+function Invoke-ClearCacheInteractive {
+    try {
+        $guard = ''
+        if ($script:pickBusy) { $guard = '正在框选/截图，先完成或取消，再清缓存。' }
+        elseif ($script:askingSince -ne [DateTime]::MinValue) { $guard = '正在等回答，等答案回来（或超时）后再清缓存。' }
+        if ($guard -ne '') {
+            if ($null -ne $script:settingsStatus) { Set-SettingsStatus $guard '#C42B1C' }
+            else { [void][System.Windows.MessageBox]::Show($guard, '截图提问 · 清除缓存', [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Warning) }
+            return
+        }
+
+        $s = Get-CacheSummary
+        $lines = @(
+            '清除缓存？'
+            ''
+            '会清掉：'
+            ('· 历史记录：' + $s.History + ' 条 + 截图副本 ' + $s.HistoryFiles + ' 个')
+            ('· 截图缓存：' + $s.Shots + ' 个文件（_ask.png、_ask-batch-*.png）')
+            ('· 当前多张列表：' + $s.Batch + ' 张')
+            ('· 临时状态文件：' + $s.Temp + ' 个（ask.request / ask.text / answer-path / shot-state.json）')
+            ('预计释放：' + (Format-SizeText $s.Bytes))
+            ''
+            '不会动：设置（config.json）、已选会话（ask.target）、日志、窗口位置。'
+        )
+        $r = [System.Windows.MessageBox]::Show(($lines -join "`r`n"), '截图提问 · 清除缓存', [System.Windows.MessageBoxButton]::YesNo, [System.Windows.MessageBoxImage]::Question)
+        if ($r -ne [System.Windows.MessageBoxResult]::Yes) { return }
+
+        $res = Invoke-ClearCache
+        $color = if ($res.ok) { '#0E7A0D' } else { '#C42B1C' }
+        if ($null -ne $script:settingsStatus) {
+            Set-SettingsStatus ([string]$res.message) $color
+        } else {
+            $icon = if ($res.ok) { [System.Windows.MessageBoxImage]::Information } else { [System.Windows.MessageBoxImage]::Warning }
+            [void][System.Windows.MessageBox]::Show([string]$res.message, '截图提问 · 清除缓存', [System.Windows.MessageBoxButton]::OK, $icon)
+        }
+    } catch {
+        Log ("Invoke-ClearCacheInteractive ERROR: " + $_.Exception.Message)
+    }
+}
+
 function Show-HistoryWindow {
     if ($null -ne $script:historyWin) {
         try { $script:historyWin.Activate() | Out-Null } catch { }
@@ -3134,9 +3333,10 @@ function Show-SettingsWindow {
     </Grid>
 
     <TextBlock x:Name="LblStatus" Margin="0,12,0,0" FontSize="11.5" Foreground="#606060" TextWrapping="Wrap" MinHeight="18"/>
-    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,8,0">
       <Button x:Name="BtnDefaults" Content="恢复默认" Width="80" Height="30" Margin="0,0,8,0"/>
       <Button x:Name="BtnHistory" Content="历史记录…" Width="92" Height="30" Margin="0,0,8,0"/>
+      <Button x:Name="BtnClearCache" Content="清除缓存…" Width="92" Height="30" Margin="0,0,8,0"/>
       <Button x:Name="BtnCancel" Content="取消" Width="72" Height="30" Margin="0,0,8,0"/>
       <Button x:Name="BtnSave" Content="保存并应用" Width="104" Height="30"/>
     </StackPanel>
@@ -3156,6 +3356,7 @@ function Show-SettingsWindow {
         $script:settingsSaveBtn = $root.FindName('BtnSave')
         $btnDefaults = $root.FindName('BtnDefaults')
         $btnHistory = $root.FindName('BtnHistory')
+        $btnClearCache = $root.FindName('BtnClearCache')
         $btnCancel = $root.FindName('BtnCancel')
 
         $script:settingsHkAsk.Text = [string]$script:ui.hotkeyAsk
@@ -3230,6 +3431,9 @@ function Show-SettingsWindow {
         })
         $btnHistory.Add_Click({
             try { Show-HistoryWindow } catch { Log ("settings history ERROR: " + $_.Exception.Message) }
+        })
+        $btnClearCache.Add_Click({
+            try { Invoke-ClearCacheInteractive } catch { Log ("settings clear cache ERROR: " + $_.Exception.Message) }
         })
         $btnCancel.Add_Click({
             try { if ($null -ne $script:settingsWin) { $script:settingsWin.Close() } } catch { }
@@ -3434,6 +3638,11 @@ function Build-Tray {
         $itemHistory.Add_Click({
             try { Show-HistoryWindow } catch { Log ("tray history ERROR: " + $_.Exception.Message) }
         })
+        $itemClearCache = New-Object System.Windows.Forms.ToolStripMenuItem
+        $itemClearCache.Text = '清除缓存…'
+        $itemClearCache.Add_Click({
+            try { Invoke-ClearCacheInteractive } catch { Log ("tray clear cache ERROR: " + $_.Exception.Message) }
+        })
         $sep = New-Object System.Windows.Forms.ToolStripSeparator
         $sep2 = New-Object System.Windows.Forms.ToolStripSeparator
         $itemExit = New-Object System.Windows.Forms.ToolStripMenuItem
@@ -3449,6 +3658,7 @@ function Build-Tray {
         [void]$menu.Items.Add($sep)
         [void]$menu.Items.Add($itemSettings)
         [void]$menu.Items.Add($itemHistory)
+        [void]$menu.Items.Add($itemClearCache)
         [void]$menu.Items.Add($sep2)
         [void]$menu.Items.Add($itemExit)
 
@@ -3781,7 +3991,7 @@ function Start-SelfTestIfRequested {
         return
     }
 
-    if ((-not [string]::IsNullOrWhiteSpace($SelfTestShot)) -and (-not $SelfTestSettings) -and (-not $SelfTestHistory)) {
+    if ((-not [string]::IsNullOrWhiteSpace($SelfTestShot)) -and (-not $SelfTestSettings) -and (-not $SelfTestHistory) -and (-not $SelfTestClearCache)) {
         $script:selftestPath = [System.IO.Path]::GetFullPath($SelfTestShot)
         $script:selftestOverlayFlag = [bool]$SelfTestOverlay
         $script:selftestTimer = Start-DelayedAction 1200 {
@@ -3935,6 +4145,38 @@ function Start-SelfTestIfRequested {
             } catch {
                 Log ("selftest history ERROR: " + $_.Exception.Message)
                 Write-SelftestLine ("selftest ERROR: " + $_.Exception.Message)
+                try { if ($null -ne $script:hud) { $script:hud.Close() } } catch { }
+            }
+        }
+        return
+    }
+
+    if ($SelfTestClearCache) {
+        $script:selftestTimer = Start-DelayedAction 1200 {
+            try {
+                # 造一点缓存：_ask.png、_ask-batch-*.png、历史（含 2 个截图副本）、ask.text
+                $p1 = Join-Path $script:DataDir '_ask.png'
+                $p2 = Join-Path $script:DataDir '_ask-batch-selftest-1.png'
+                [System.IO.File]::WriteAllBytes($p1, [byte[]](1, 2, 3, 4, 5))
+                [System.IO.File]::WriteAllBytes($p2, [byte[]](6, 7, 8, 9))
+                [System.IO.File]::WriteAllText((Join-Path $script:DataDir 'ask.text'), 'x', [System.Text.Encoding]::UTF8)
+                $script:lastAskShots = @($p1, $p2)
+                Add-HistoryEntry -Text '缓存自检答案' -Title '缓存自检'
+                [void]$script:batch.Add($p2)
+                $before = Get-CacheSummary
+                $res = Invoke-ClearCache
+                $after = Get-CacheSummary
+                $histExists = [System.IO.File]::Exists($script:HistoryFile)
+                $askExists = [System.IO.File]::Exists($p1)
+                $batchExists = [System.IO.File]::Exists($p2)
+                $askTextExists = [System.IO.File]::Exists((Join-Path $script:DataDir 'ask.text'))
+                $histDirFiles = 0
+                try { if ([System.IO.Directory]::Exists($script:HistoryDir)) { $histDirFiles = [System.IO.Directory]::GetFiles($script:HistoryDir).Length } } catch { }
+                Write-SelftestLine ("selftest clearcache: ok=" + [bool]$res.ok + " before(h=" + $before.History + ",hfiles=" + $before.HistoryFiles + ",shots=" + $before.Shots + ",batch=" + $before.Batch + ",temp=" + $before.Temp + ") after(h=" + $after.History + ",shots=" + $after.Shots + ",batch=" + $after.Batch + ",temp=" + $after.Temp + ") files=" + [int]$res.files + " histExists=" + $histExists + " askExists=" + $askExists + " batchExists=" + $batchExists + " askTextExists=" + $askTextExists + " histDirFiles=" + $histDirFiles)
+            } catch {
+                Log ("selftest clearcache ERROR: " + $_.Exception.Message)
+                Write-SelftestLine ("selftest ERROR: " + $_.Exception.Message)
+            } finally {
                 try { if ($null -ne $script:hud) { $script:hud.Close() } } catch { }
             }
         }
