@@ -23,6 +23,18 @@
       },
       "versions": [
         {
+          "version": "0.7.2",
+          "publishTimestamp": 1798197662,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/ELY-S1A/dsh-shot-ask",
+            "commit": "be1d966d27b247fb1e811ac0c126e6c86d2ebecc"
+          },
+          "engines": {
+            "dsh": "^0.3.0-rc.2"
+          }
+        },
+        {
           "version": "0.7.1",
           "publishTimestamp": 1798197397,
           "source": {
