@@ -1,6 +1,6 @@
 {
   "name": "dsh-shot-ask",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "description": "截图提问：Alt+S 呼出框选，把选中的屏幕区域发给你指定的 DSH 会话，答案显示在屏幕右缘的置顶浮窗里（Windows only）",
   "keywords": ["dsh", "dsh-plugin", "deepseek-harness", "screenshot", "screen-capture", "region-select", "windows"],
   "repository": { "type": "git", "url": "https://github.com/ELY-S1A/dsh-shot-ask" },

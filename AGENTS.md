@@ -8,7 +8,7 @@
 ## 0. 一句话定位
 
 Windows 桌面工具：按 `Alt+S` 框选屏幕 → 截图发给**用户显式指定的 DSH 会话** →
-模型看图后把答案写回文件 → 插件把答案显示在置顶浮窗里。**不碰 DSH 主窗口。**
+模型看图后用 `shot_answer` 工具提交答案 → 插件写回文件并显示在置顶浮窗里。**不碰 DSH 主窗口。**
 
 ## 1. 链路（先理解这个，再谈排障）
 
@@ -20,15 +20,17 @@ Alt+S / 点胶囊
   └─ lib/index.js（宿主半边，跑在 DSH 进程里）
        fs.watch 到 ask.request → 选定会话 → agent.followup(提示词 + 截图绝对路径 + 回传路径)
   └─ 目标会话的 agent
-       read_image 读图 → 回答 → 把答案原文覆写进 <会话 cwd>\shot-answer.txt
+       read_image 读图 → 回答 → 调 shot_answer({text:"答案原文"})（0.6.0+，宿主注册的工具）
+  └─ lib/index.js 的 shot_answer.execute
+       把 text 写进 <会话 cwd>\shot-answer.txt
   └─ shot-hud.ps1 定时器（0.7s）
        读 answer-path 指向的文件 → 显示在置顶面板
 ```
 
 四个关键事实：
 
-1. **答案不是从会话事件流读的**，是提示词要求模型自己写文件。`shot-answer.txt` 那句 hint
-   是链路的一部分，**不要"优化"掉**。
+1. **答案不是从会话事件流读的**：0.6.0+ 提示词要求模型调用 `shot_answer` 工具，宿主的 execute 写
+   `shot-answer.txt`；旧的「模型自己覆写文件」只作工具不可用时的兜底。`[悬浮球回传]` 那段提示词是链路的一部分，**不要"优化"掉**。
 2. **截图路径是绝对的**（`$DSH_HOME\shot-ask\_ask.png`），目标会话要能读工作区外的文件。
 3. **答案文件落在目标会话的 cwd**，会留文件。
 4. **选会话是显式的**：`ask.target`（胶囊上选的）> `config.askSession` > 关闭的自动兜底。
@@ -101,19 +103,20 @@ shot-host.log 的自检/装配行
   → ball-start spawned / 自动起球结果
     → ask.request seen + ask.request result
       → shot-hud.log 的 overlay shown / selection phys / shot-ask saved
-        → 会话那边有没有写 shot-answer.txt（面板才有东西显示）
+  → shot-host.log 有没有 shot_answer: 已提交（面板才有东西显示）
 ```
 
 - **没有胶囊**：`自动起球结果 ok=false` → 看 `ball-start exit code`；也可能是杀软拦了 powershell。
 - **`ask.request result ok=false`**：`msg=` 就是原因（最常见：`还没选会话`、`拿不到可投递的 agent`）。
-- **面板一直"正在思考…"**：`ask diag` 行有但会话没写文件 → 模型没照提示词写、或没写权限。
+- **面板一直"正在思考…"**：`ask diag` 行有，但 `shot-host.log` 没有 `shot_answer: 已提交` → 模型没调用 shot_answer 工具；
+  再看 apply 日志有没有 `shot_answer 工具已注册`（没有就是 tools 服务没拿到）。
 - **确认发往哪段**：tooltip 显示「发往：<会话名>」；落盘是 `ask.target`（优先）与 `config.json` 的 `askSession`。
 
 ## 6. 绝对不要做的事
 
 1. **不要自己重启 DSH**（你在里面跑）。让用户按。
 2. **不要改 `shot-hud.ps1` 的窗口模型**（ShowDialog / Application.Run）。
-3. **不要删提示词里的 `[悬浮球回传] ... 覆盖写进：<路径>`**——答案回传全靠它。
+3. **不要删提示词里的 `[悬浮球回传]` 段，也不要删 `shot_answer` 工具注册**——0.6.0+ 答案回传靠它（旧写文件路径只是兜底）。
 4. **不要把 `autoPickNewest` 打开当默认**——会把截图塞进用户正在写的对话。
 5. **不要"顺手"给模型加 `input: [text, image]` 来试**：那是声明不是检查；先确认模型是"看图"
    而不是"出图"（`hy-image-*` 这类多半是文生图）。
@@ -126,7 +129,7 @@ shot-host.log 的自检/装配行
 
 | 文件 | 角色 |
 |---|---|
-| `lib/index.js` | 宿主半边：拉起胶囊、监听 `ask.request`、投递、写回传路径；带信任栅栏的 `/dsh-shot-ask/*` 路由 |
+| `lib/index.js` | 宿主半边：拉起胶囊、监听 `ask.request`、投递、注册 `shot_answer` 回传工具、写回传路径；带信任栅栏的 `/dsh-shot-ask/*` 路由 |
 | `lib/config.js` | 配置（`$DSH_HOME\shot-ask\config.json`；优先级：环境变量 > 文件 > 默认） |
 | `assets/shot-hud.ps1` | **桌面半边**：Fluent 胶囊 + 托盘 + 框选覆盖层 + 置顶回答面板 + 全局热键 + 会话选择框 |
 | `assets/shot-full.ps1` | 整屏截图（只被 `shot` 兜底模式用；`region` 模式不用） |
@@ -135,9 +138,9 @@ shot-host.log 的自检/装配行
 
 ## 8. 兼容性
 
-验证过 **DSH 0.3.0-rc.2 / Windows / PowerShell 5.1**（`package.json` 已声明 `engines.dsh: ^0.3.0-rc.2`）。
+验证过 **DSH 0.3.0-rc.2 ~ 0.3.0-rc.5 / Windows / PowerShell 5.1**（`package.json` 已声明 `engines.dsh: ^0.3.0-rc.2`）。
 依赖的内部接入点：`sessionQuery.listSessions`、`agents.get`、`sessionController.resolveAgent`、
-`agent.followup`、`@deepseek-ai/dsh-llm` 的 `createUserMessage`。
+`agent.followup`、`@deepseek-ai/dsh-llm` 的 `createUserMessage`、`ctx.tools.register`（shot_answer 工具，0.6.0+）。
 0.3.0-rc.2 已移除 `connection.requestRejection`；HTTP 路由改走插件自带的回环/同源栅栏（核心链路是文件总线，不依赖路由）。
 
 DSH 大版本升级后，先看 `shot-host.log` 有没有 `==== dsh-shot-ask v… apply` 和 `服务就绪：HTTP 路由已注册`。

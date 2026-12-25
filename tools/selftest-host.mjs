@@ -28,11 +28,13 @@ fs.writeFileSync(path.join(dataDir, 'sessions.json'), JSON.stringify({
 fs.writeFileSync(path.join(dataDir, 'ask.target'), sid)
 
 const delivered = []
+const toolsReg = { def: null }
 const ctx = {
   get(name) {
     if (name === 'webServer') return { register: () => () => {} }
     if (name === 'agents') return { get: () => ({ followup: (m) => { delivered.push(m) } }) }
     if (name === 'sessionController') return { resolveAgent: async () => null }
+    if (name === 'tools') return { register: (def) => { toolsReg.def = def; return () => {} } }
     return undefined
   },
 }
@@ -66,6 +68,18 @@ fs.writeFileSync(path.join(dataDir, '_ask.png'), png)
 fs.writeFileSync(path.join(dataDir, 'ask.request'), 'region')
 await new Promise((r) => setTimeout(r, 800))
 
+// P0-B：模型调用 shot_answer，宿主把 text 写进 answer-path 记录的那个文件
+let toolRes = null
+if (toolsReg.def) {
+  try {
+    toolRes = await toolsReg.def.execute({ text: '自检答案' }, { agent: { id: sid } })
+  } catch (e) {
+    toolRes = { error: String((e && e.message) || e) }
+  }
+}
+let ansFile = ''
+try { ansFile = fs.readFileSync(path.join(dataDir, 'answer-path'), 'utf8').trim() } catch {}
+
 const results = []
 const ok = (name, cond) => { results.push(cond); console.log((cond ? 'PASS  ' : 'FAIL  ') + name) }
 
@@ -79,6 +93,11 @@ ok('多张那条要求逐张读完', batchText.includes('全部逐张读完'))
 ok('越界路径被丢弃', !batchText.includes(evil))
 ok('多张那条仍有回传提示', batchText.includes('[悬浮球回传]'))
 ok('单张那条走 region 老协议', singleText.includes('这是截图文件') && singleText.includes('_ask.png'))
+ok('提示词要求用 shot_answer 提交', batchText.includes('shot_answer') && singleText.includes('shot_answer'))
+ok('提示词保留写文件兜底路径', singleText.includes('shot-answer.txt'))
+ok('shot_answer 工具已注册', !!toolsReg.def && toolsReg.def.name === 'shot_answer')
+ok('shot_answer 返回 ok', !!(toolRes && toolRes.ok === true))
+ok('shot_answer 写入了答案文件', fs.existsSync(ansFile) && fs.readFileSync(ansFile, 'utf8') === '自检答案')
 
 console.log('\n== 多张那条提示词（截断 400 字） ==')
 console.log(batchText.slice(0, 400))

@@ -29,14 +29,27 @@
 
 ---
 
+## 0.6.0：答案回传改用 `shot_answer` 工具
+
+之前是提示词要求目标会话的模型**自己**把答案覆写进 `shot-answer.txt`（要目标会话有 write 工具、沙箱允许写、模型还照做）。
+0.6.0 起，插件在宿主里注册了一个 `shot_answer` 工具：提示词改成「回答完调用 `shot_answer(text=答案原文)`」，
+由宿主自己把 `text` 写进 `shot-answer.txt`，不再依赖目标会话的 write 工具与写文件权限。
+
+- 启动日志：`shot-host.log` 出现 `shot_answer 工具已注册（tools.register）`
+- 回传日志：`shot-host.log` 出现 `shot_answer: 已提交 N 字 -> <路径>`
+- 兜底：如果 `shot_answer` 不可用（tools 服务没就绪或被 preset 限制），提示词里仍保留旧的「把答案原文覆盖写进：<路径>」
+- 面板、HUD、`ask.request` 协议都没变，只是回传方式变了
+
+---
+
 ## 前置条件（缺一不可）
 
 | 项 | 要求 |
 |---|---|
 | 系统 | **Windows 10/11**（`package.json` 里 `os: ["win32"]`） |
-| DSH | 带 Web UI 的桌面版，**验证过的版本：0.3.0-rc.2**（`engines.dsh: ^0.3.0-rc.2`） |
+| DSH | 带 Web UI 的桌面版，**验证过 0.3.0-rc.2 ~ 0.3.0-rc.5**（`engines.dsh: ^0.3.0-rc.2`） |
 | PowerShell | **5.1**（系统自带；脚本用了 WPF，pwsh 7 不行） |
-| 目标会话的模型 | 必须**支持图片输入**（配置里该模型要有 `input: [text, image]`），且 agent 有 `read_image` 与写文件能力 |
+| 目标会话的模型 | 必须**支持图片输入**（配置里该模型要有 `input: [text, image]`），且 agent 能调 `read_image`（0.6.0+ 答案由 `shot_answer` 工具回传，不再要求目标会话有写文件工具） |
 
 ---
 
@@ -96,8 +109,8 @@ bundle 只在启动时加载。重启后右下角出现胶囊即成功。
 - **会截整屏**：每次按热键冻一帧整个虚拟屏，写到 `%USERPROFILE%\.dsh\shot-ask\_ask.png`（下一张覆盖）。
 - **截图会进那段会话的历史**：它会变成一条用户消息（含图片），占用该会话的上下文与额度。
   建议**专门开一段会话**给截图提问用。
-- **答案靠 agent 自己写文件**：面板上的答案来自 agent 覆写目标会话 cwd 下的 `shot-answer.txt`。
-  模型不照做 → 面板等 3 分钟后提示超时；这也会在你的工作目录里留这个文件。
+- **答案回传**：0.6.0+ 由模型调用 `shot_answer` 工具提交，宿主写入目标会话 cwd 下的 `shot-answer.txt`；
+  工具不可用时退回「模型自己写该文件」。模型既不调工具也不写文件 → 面板等 3 分钟后提示超时；这也可能在该工作目录留下 `shot-answer.txt`。
 - **模型必须能看图**：链路是让 agent `read_image`，不走前端贴图检查，所以模型不支持时**不会弹提示**。
 - **热键写死 Alt+S**：会和别的软件抢；要改得改代码。
 - **拉起 PowerShell 子进程**（`-ExecutionPolicy Bypass`、无签名、WPF）→ 部分杀软/EDR 会拦。
@@ -116,7 +129,7 @@ bundle 只在启动时加载。重启后右下角出现胶囊即成功。
 | 提示「还没选会话」 | 正常的安全默认。右键胶囊 →「选择会话…」选一段 |
 | 选择框点了没反应 / 关不掉 | 已修；日志应有 `session picker shown (items=N)` 与 `picker closed` |
 | 框选后没发出去 | `shot-host.log` 的 `ask.request seen` 与 `ask.request result ok=...` |
-| 面板一直「正在思考…」 | `shot-host.log` 有没有 `ask diag: 拿到 agent`；3 分钟会自动超时 |
+| 面板一直「正在思考…」 | `shot-host.log` 有没有 `ask diag: 拿到 agent` 和 `shot_answer: 已提交`；没有提交就看目标会话里模型有没有调 `shot_answer` 工具（apply 日志有没有 `shot_answer 工具已注册`）；3 分钟会自动超时 |
 
 自检开关（改代码时用，不需要 DSH 在跑）：
 
