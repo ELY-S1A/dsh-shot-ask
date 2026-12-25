@@ -59,7 +59,7 @@
 右键胶囊 →「清除缓存…」（托盘、设置窗口里也有）→ 确认后清掉：
 
 - 历史记录：`history.json` + `history\` 下的截图副本
-- 截图缓存：`_ask.png`、`_ask-batch-*.png`（包括没发走的多张截图）
+- 截图缓存：`_ask*.png`（`_ask.png`、`_ask-batch-*.png`，也包含旧版留下的 `_ask_YYYYMMDD_HHMM.png`；覆盖所有没发走/遗留的截图）
 - 当前多张列表（内存里待发送的那几张）
 - 临时状态：`ask.request` / `ask.text` / `answer-path` / `shot-state.json`
 

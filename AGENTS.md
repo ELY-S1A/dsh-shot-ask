@@ -175,9 +175,10 @@ DSH 大版本升级后，先看 `shot-host.log` 有没有 `==== dsh-shot-ask v�
 ## 11. 清除缓存（0.7.1）
 
 - 入口：右键胶囊 →「清除缓存…」、托盘菜单、设置窗口的「清除缓存…」按钮 → `Invoke-ClearCacheInteractive`。
-- 清理范围（`Invoke-ClearCache`）：`history.json` + `history\*`、`_ask.png`、`_ask-batch-*.png`（含散落文件）、
+- 清理范围（`Invoke-ClearCache`）：`history.json` + `history\*`、`_ask*.png`（`_ask.png`、`_ask-batch-*.png`、旧版 `_ask_YYYYMMDD_HHMM.png`）、
   `$script:batch` 内存列表、`ask.request` / `ask.text` / `answer-path` / `shot-state.json`。
   **不能动**：`config.json`、`ask.target`、日志、`hud.json`、`sessions.json`。
 - 守卫：`$script:pickBusy`（框选/截图进行中）或 `$script:askingSince -ne MinValue`（等答案中）时拒绝清理。
 - 清完更新 `Update-MenuState`；若历史窗口开着会被关掉（避免显示已删数据）。返回的 `@{ok;message;history;files;bytes}` 用来提示。
 - `Get-CacheSummary` 给确认框算数量/体积（`Format-SizeText`）。自检：`-SelfTestClearCache`（造缓存 → 清 → 校验归零/文件消失）。
+- 0.7.2 修正：截图 glob 从 `_ask.png` + `_ask-batch-*.png` 扩为 **`_ask*.png`**，旧版命名 `_ask_20261203_*.png` 的遗留截图也会清掉。

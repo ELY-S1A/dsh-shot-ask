@@ -2919,7 +2919,7 @@ function Get-CacheSummary {
         }
     } catch { }
     try {
-        foreach ($pat in @('_ask.png', '_ask-batch-*.png')) {
+        foreach ($pat in @('_ask*.png')) {
             foreach ($f in [System.IO.Directory]::GetFiles($script:DataDir, $pat)) {
                 try { $fi = [System.IO.FileInfo]::new($f); $s.Shots++; $s.Bytes += $fi.Length } catch { }
             }
@@ -2984,7 +2984,7 @@ function Invoke-ClearCache {
             } catch { Log ("cache clear batch file ERROR: " + $_.Exception.Message) }
         }
         try { $script:batch.Clear() } catch { }
-        foreach ($pat in @('_ask.png', '_ask-batch-*.png')) {
+        foreach ($pat in @('_ask*.png')) {
             try {
                 foreach ($f in [System.IO.Directory]::GetFiles($script:DataDir, $pat)) {
                     try {
@@ -4157,8 +4157,10 @@ function Start-SelfTestIfRequested {
                 # 造一点缓存：_ask.png、_ask-batch-*.png、历史（含 2 个截图副本）、ask.text
                 $p1 = Join-Path $script:DataDir '_ask.png'
                 $p2 = Join-Path $script:DataDir '_ask-batch-selftest-1.png'
+                $p3 = Join-Path $script:DataDir '_ask_20261203_0145.png'
                 [System.IO.File]::WriteAllBytes($p1, [byte[]](1, 2, 3, 4, 5))
                 [System.IO.File]::WriteAllBytes($p2, [byte[]](6, 7, 8, 9))
+                [System.IO.File]::WriteAllBytes($p3, [byte[]](10, 11, 12, 13, 14, 15))
                 [System.IO.File]::WriteAllText((Join-Path $script:DataDir 'ask.text'), 'x', [System.Text.Encoding]::UTF8)
                 $script:lastAskShots = @($p1, $p2)
                 Add-HistoryEntry -Text '缓存自检答案' -Title '缓存自检'
@@ -4169,10 +4171,11 @@ function Start-SelfTestIfRequested {
                 $histExists = [System.IO.File]::Exists($script:HistoryFile)
                 $askExists = [System.IO.File]::Exists($p1)
                 $batchExists = [System.IO.File]::Exists($p2)
+                $oldShotExists = [System.IO.File]::Exists($p3)
                 $askTextExists = [System.IO.File]::Exists((Join-Path $script:DataDir 'ask.text'))
                 $histDirFiles = 0
                 try { if ([System.IO.Directory]::Exists($script:HistoryDir)) { $histDirFiles = [System.IO.Directory]::GetFiles($script:HistoryDir).Length } } catch { }
-                Write-SelftestLine ("selftest clearcache: ok=" + [bool]$res.ok + " before(h=" + $before.History + ",hfiles=" + $before.HistoryFiles + ",shots=" + $before.Shots + ",batch=" + $before.Batch + ",temp=" + $before.Temp + ") after(h=" + $after.History + ",shots=" + $after.Shots + ",batch=" + $after.Batch + ",temp=" + $after.Temp + ") files=" + [int]$res.files + " histExists=" + $histExists + " askExists=" + $askExists + " batchExists=" + $batchExists + " askTextExists=" + $askTextExists + " histDirFiles=" + $histDirFiles)
+                Write-SelftestLine ("selftest clearcache: ok=" + [bool]$res.ok + " before(h=" + $before.History + ",hfiles=" + $before.HistoryFiles + ",shots=" + $before.Shots + ",batch=" + $before.Batch + ",temp=" + $before.Temp + ") after(h=" + $after.History + ",shots=" + $after.Shots + ",batch=" + $after.Batch + ",temp=" + $after.Temp + ") files=" + [int]$res.files + " histExists=" + $histExists + " askExists=" + $askExists + " batchExists=" + $batchExists + " oldShotExists=" + $oldShotExists + " askTextExists=" + $askTextExists + " histDirFiles=" + $histDirFiles)
             } catch {
                 Log ("selftest clearcache ERROR: " + $_.Exception.Message)
                 Write-SelftestLine ("selftest ERROR: " + $_.Exception.Message)
