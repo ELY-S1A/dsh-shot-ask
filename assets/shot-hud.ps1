@@ -6,6 +6,7 @@
 #   · 冻结一帧屏幕 → 不透明全屏遮罩 → 拖框选区 → 裁 PNG → 写 ask.request。
 #   · 每 700ms 轮询 answer-path / shot-state.json，在置顶浮窗里显示答案。
 #   · 多张模式（最多 8 张）与批发送；会话选择器；托盘；位置记忆（hud.json v2）。
+#   · P1：可配置热键；设置窗口；历史记录；胶囊/面板外观（主题、强调色、胶囊文字、面板字号）。
 #
 # 协议文件全部在 $DataDir 下（UTF-8 无 BOM；hud.log 例外说明见下）：
 #   shot-hud.pid   HUD 写     自己的 PID
@@ -18,6 +19,9 @@
 #   answer-path    宿主写     本轮答案文件绝对路径
 #   shot-state.json 宿主写    {text, kind, at}；HUD 只看 kind=ask-failed
 #   stop.flag      宿主写     存在 → 优雅关闭
+#   config.json    宿主读/HUD 读写   HUD 的 UI 字段：hotkeyAsk / hotkeySend / theme / accent / capsuleText / panelFontSize / historyMax
+#   history.json   HUD 写     最近答案记录（最多 historyMax 条）
+#   history\*.png  HUD 写     历史记录里的截图副本
 #   _ask.png / _ask-batch-<HHmmssfff>-<n>.png  HUD 写
 #   shot-hud.log   HUD 写     只有 -Log 时写：HH:mm:ss.fff<空格>消息\r\n
 #
@@ -38,6 +42,8 @@ param(
     [switch]$SelfTestAsk,
     [switch]$SelfTestPicker,
     [switch]$SelfTestMenu,
+    [switch]$SelfTestSettings,
+    [switch]$SelfTestHistory,
     [switch]$SelfTestBatch,
     [switch]$SelfTestMulti,
     [int]$SelfTestAskSecs = 8
@@ -80,6 +86,9 @@ $script:SessionsWantFile = Join-Path $DataDir 'sessions.want'
 $script:AnswerPathFile = Join-Path $DataDir 'answer-path'
 $script:ShotStateFile = Join-Path $DataDir 'shot-state.json'
 $script:StopFile = Join-Path $DataDir 'stop.flag'
+$script:ConfigFile = Join-Path $DataDir 'config.json'
+$script:HistoryFile = Join-Path $DataDir 'history.json'
+$script:HistoryDir = Join-Path $DataDir 'history'
 
 # ----------------------------------------------------------------------------
 # 日志（只在 -Log 打开；追加；任何日志失败都吞掉，绝不影响主流程）
@@ -320,6 +329,41 @@ $script:AnswerFile = $null
 $script:tick = 0
 $script:lastTooltip = ''
 
+# --- P1：UI 配置 / 外观 / 历史 / 设置窗口 -----------------------------------
+$script:ui = $null
+$script:palette = $null
+$script:UIConfigDefaults = @{
+    hotkeyAsk = 'Alt+S'
+    hotkeySend = 'Alt+Shift+S'
+    theme = 'light'
+    accent = '#0F6CBD'
+    capsuleText = '截图提问'
+    panelFontSize = 13
+    historyMax = 30
+}
+$script:hotkeyAskLabel = 'Alt+S'
+$script:hotkeySendLabel = 'Alt+Shift+S'
+$script:hotkeyAskOk = $false
+$script:hotkeySendOk = $false
+$script:lastAskShots = @()
+$script:lastAskTitle = ''
+$script:settingsWin = $null
+$script:historyWin = $null
+$script:historyItems = @()
+$script:historyList = $null
+$script:historyText = $null
+$script:historyShotBtn = $null
+$script:historyCount = $null
+$script:settingsHkAsk = $null
+$script:settingsHkSend = $null
+$script:settingsCbTheme = $null
+$script:settingsAccent = $null
+$script:settingsCapsuleText = $null
+$script:settingsCbFont = $null
+$script:settingsCbHistory = $null
+$script:settingsStatus = $null
+$script:settingsSaveBtn = $null
+
 $script:panelX = $null
 $script:panelY = $null
 $script:panelPosUser = $false
@@ -336,10 +380,17 @@ $script:miSend = $null
 $script:miCancel = $null
 $script:miPicker = $null
 $script:miReset = $null
+$script:miSettings = $null
+$script:miHistory = $null
 $script:miHide = $null
 $script:contextMenu = $null
 $script:capsuleRoot = $null
 $script:capsuleCard = $null
+$script:capsuleLabelText = $null
+$script:capsuleHotkeyText = $null
+$script:capsuleHotkeyChip = $null
+$script:capsuleIconStroke = $null
+$script:capsuleIconFill = $null
 
 $script:answerRoot = $null
 $script:panelTitleText = $null
@@ -347,6 +398,10 @@ $script:panelHeader = $null
 $script:panelTextBox = $null
 $script:panelScroll = $null
 $script:panelSendBtn = $null
+$script:panelCopyBtn = $null
+$script:panelCloseBtn = $null
+$script:panelBg = $null
+$script:panelShadowBg = $null
 
 $script:pickerRoot = $null
 $script:pickerList = $null
@@ -383,6 +438,7 @@ $script:UiFontFamily = [System.Windows.Media.FontFamily]::new($script:UiFontName
 $script:panelTypeface = [System.Windows.Media.Typeface]::new($script:UiFontFamily)
 $script:flatButtonStyle = $null
 $script:menuItemStyle = $null
+$script:trayAskItem = $null
 
 function New-SolidBrush {
     param([string]$Hex)
@@ -567,7 +623,7 @@ function Update-HudTooltip {
     try {
         if ($null -eq $script:hud) { return }
         $title = Get-CurSessionTitle
-        $text = "截图提问 · Alt+S`n发往：$title"
+        $text = "截图提问 · $($script:hotkeyAskLabel)`n发往：$title"
         if ($text -ne $script:lastTooltip) {
             $script:hud.ToolTip = $text
             $script:lastTooltip = $text
@@ -597,6 +653,250 @@ function Update-AnswerFile {
     } catch {
         Log ("Update-AnswerFile ERROR: " + $_.Exception.Message)
     }
+}
+
+# ----------------------------------------------------------------------------
+# 4b) P1：UI 配置（config.json 的 HUD 字段）、热键解析、外观
+# ----------------------------------------------------------------------------
+function Read-RawConfigObject {
+    try {
+        if (-not [System.IO.File]::Exists($script:ConfigFile)) { return $null }
+        $raw = [System.IO.File]::ReadAllText($script:ConfigFile, [System.Text.Encoding]::UTF8)
+        $raw = ([string]$raw).TrimStart([char]0xFEFF)
+        if ([string]::IsNullOrWhiteSpace($raw)) { return $null }
+        $j = $raw | ConvertFrom-Json
+        if ($null -eq $j -or $j -isnot [System.Management.Automation.PSCustomObject]) { return $null }
+        return $j
+    } catch {
+        Log ("config read ERROR: " + $_.Exception.Message)
+        return $null
+    }
+}
+
+function Get-ConfigStringProp {
+    param($Obj, [string]$Name, [string]$Default)
+    try {
+        if ($null -eq $Obj) { return $Default }
+        $p = $Obj.PSObject.Properties[$Name]
+        if ($null -eq $p -or $null -eq $p.Value) { return $Default }
+        $s = [string]$p.Value
+        if ([string]::IsNullOrWhiteSpace($s)) { return $Default }
+        return $s.Trim()
+    } catch {
+        return $Default
+    }
+}
+
+function Read-UiConfig {
+    $d = $script:UIConfigDefaults
+    $ui = @{
+        hotkeyAsk = [string]$d.hotkeyAsk
+        hotkeySend = [string]$d.hotkeySend
+        theme = [string]$d.theme
+        accent = [string]$d.accent
+        capsuleText = [string]$d.capsuleText
+        panelFontSize = [int]$d.panelFontSize
+        historyMax = [int]$d.historyMax
+    }
+    $raw = Read-RawConfigObject
+    if ($null -ne $raw) {
+        $ui.hotkeyAsk = Get-ConfigStringProp $raw 'hotkeyAsk' $ui.hotkeyAsk
+        $ui.hotkeySend = Get-ConfigStringProp $raw 'hotkeySend' $ui.hotkeySend
+        $t = (Get-ConfigStringProp $raw 'theme' $ui.theme).ToLowerInvariant()
+        if ($t -ne 'light' -and $t -ne 'dark') { $t = [string]$d.theme }
+        $ui.theme = $t
+        $a = Get-ConfigStringProp $raw 'accent' $ui.accent
+        if ($a -notmatch '^#[0-9a-fA-F]{6}$') { $a = [string]$d.accent }
+        $ui.accent = $a
+        $ct = Get-ConfigStringProp $raw 'capsuleText' $ui.capsuleText
+        if ($ct.Length -gt 16) { $ct = $ct.Substring(0, 16) }
+        $ui.capsuleText = $ct
+        $fs = 0
+        try { $fs = [int]$raw.panelFontSize } catch { $fs = 0 }
+        if ($fs -lt 11 -or $fs -gt 18) { $fs = [int]$d.panelFontSize }
+        $ui.panelFontSize = $fs
+        $hm = 0
+        try { $hm = [int]$raw.historyMax } catch { $hm = 0 }
+        if ($hm -lt 5 -or $hm -gt 100) { $hm = [int]$d.historyMax }
+        $ui.historyMax = $hm
+    }
+    $script:ui = $ui
+    return $ui
+}
+
+function Save-UiConfig {
+    param([hashtable]$Values)
+    $obj = Read-RawConfigObject
+    if ($null -eq $obj) { $obj = New-Object System.Management.Automation.PSCustomObject }
+    foreach ($k in @($Values.Keys)) {
+        Add-Member -InputObject $obj -MemberType NoteProperty -Name ([string]$k) -Value $Values[$k] -Force
+    }
+    $json = $obj | ConvertTo-Json -Depth 8
+    Write-TextFile $script:ConfigFile ([string]$json)
+}
+
+# "Alt+S" / "Ctrl+Alt+Q" / "F9" → @{ Ok; Error; Label; Modifiers; Vk }
+# Modifiers: MOD_ALT=1, MOD_CONTROL=2, MOD_SHIFT=4, MOD_WIN=8；统一加 MOD_NOREPEAT(0x4000)。
+function ConvertTo-HotkeySpec {
+    param([string]$Text)
+    $bad = @{ Ok = $false; Error = ''; Label = ''; Modifiers = [uint32]0; Vk = [uint32]0 }
+    $s = ([string]$Text).Trim()
+    if ([string]::IsNullOrWhiteSpace($s)) { $bad.Error = '快捷键为空'; return $bad }
+    $parts = @($s -split '\s*\+\s*')
+    $mods = 0
+    $key = ''
+    $modNames = @{ 'ALT' = 1; 'CTRL' = 2; 'CONTROL' = 2; 'SHIFT' = 4; 'WIN' = 8; 'WINDOWS' = 8; 'META' = 8 }
+    foreach ($p in $parts) {
+        $u = ([string]$p).Trim().ToUpperInvariant()
+        if ($u.Length -eq 0) { continue }
+        if ($modNames.ContainsKey($u)) {
+            $mods = $mods -bor [int]$modNames[$u]
+        } else {
+            if ($key.Length -gt 0) { $bad.Error = "只能有一个主键：$s"; return $bad }
+            $key = $u
+        }
+    }
+    if ($key.Length -eq 0) { $bad.Error = '缺少主键（例如 S）'; return $bad }
+    $vk = -1
+    $keyLabel = $key
+    if ($key.Length -eq 1) {
+        $c = [int][char]$key
+        if (($c -ge 65 -and $c -le 90) -or ($c -ge 48 -and $c -le 57)) { $vk = $c }
+    }
+    if ($vk -lt 0 -and $key -match '^F([1-9]|1[0-9]|2[0-4])$') {
+        $n = [int]$Matches[1]
+        $vk = 0x70 + ($n - 1)
+        $keyLabel = "F$n"
+    }
+    if ($vk -lt 0) {
+        $named = @{
+            'SPACE' = 0x20; 'TAB' = 0x09; 'ENTER' = 0x0D; 'ESC' = 0x1B; 'ESCAPE' = 0x1B
+            'BACKSPACE' = 0x08; 'DELETE' = 0x2E; 'DEL' = 0x2E; 'INSERT' = 0x2D; 'INS' = 0x2D
+            'HOME' = 0x24; 'END' = 0x23; 'PAGEUP' = 0x21; 'PAGEDOWN' = 0x22
+            'PRINTSCREEN' = 0x2C; 'PRTSC' = 0x2C
+        }
+        if ($named.ContainsKey($key)) { $vk = [int]$named[$key] } else { $bad.Error = "不认识的键：$key（可用 A–Z、0–9、F1–F24、Space/Tab/Enter/Esc 等）"; return $bad }
+    }
+    $isFn = ($key -match '^F([1-9]|1[0-9]|2[0-4])$')
+    if ($mods -eq 0 -and -not $isFn) {
+        $bad.Error = '请至少加一个修饰键（Ctrl / Alt / Shift / Win），F1–F24 除外'
+        return $bad
+    }
+    $order = @()
+    if ($mods -band 2) { $order += 'Ctrl' }
+    if ($mods -band 1) { $order += 'Alt' }
+    if ($mods -band 4) { $order += 'Shift' }
+    if ($mods -band 8) { $order += 'Win' }
+    $order += $keyLabel
+    return @{ Ok = $true; Error = ''; Label = ($order -join '+'); Modifiers = [uint32]($mods -bor 0x4000); Vk = [uint32]$vk }
+}
+
+# 只是刷新显示用的标签；不注册热键（注册在 Initialize-Hud / 保存设置时做）
+function Sync-HotkeyLabels {
+    if ($null -eq $script:ui) { Read-UiConfig | Out-Null }
+    $a = ConvertTo-HotkeySpec ([string]$script:ui.hotkeyAsk)
+    if (-not $a.Ok) { $a = ConvertTo-HotkeySpec ([string]$script:UIConfigDefaults.hotkeyAsk) }
+    $b = ConvertTo-HotkeySpec ([string]$script:ui.hotkeySend)
+    if (-not $b.Ok) { $b = ConvertTo-HotkeySpec ([string]$script:UIConfigDefaults.hotkeySend) }
+    $script:hotkeyAskLabel = [string]$a.Label
+    $script:hotkeySendLabel = [string]$b.Label
+}
+
+function Get-UiPalette {
+    $accent = '#0F6CBD'
+    if ($null -ne $script:ui) { $accent = [string]$script:ui.accent }
+    $dark = ($null -ne $script:ui -and [string]$script:ui.theme -eq 'dark')
+    if ($dark) {
+        return @{
+            theme = 'dark'; accent = $accent
+            bg = '#202020'; bgAlt = '#2B2B2B'; text = '#F2F2F2'; subtext = '#A8A8A8'
+            border = '#40FFFFFF'; borderHover = '#66FFFFFF'
+            capsuleBg = '#E6202020'; capsuleHoverBg = '#F22B2B2B'
+            chipBg = '#33FFFFFF'; chipText = '#D0D0D0'
+            buttonHover = '#333333'; buttonPressed = '#3F3F3F'
+        }
+    }
+    return @{
+        theme = 'light'; accent = $accent
+        bg = '#FFFFFF'; bgAlt = '#F3F3F3'; text = '#1A1A1A'; subtext = '#606060'
+        border = '#1A000000'; borderHover = '#33000000'
+        capsuleBg = '#FFFFFFF0'; capsuleHoverBg = '#FFFFFFFF'
+        chipBg = '#F3F3F3'; chipText = '#606060'
+        buttonHover = '#F3F3F3'; buttonPressed = '#E8E8E8'
+    }
+}
+
+function Update-HotkeyDisplays {
+    try {
+        if ($null -ne $script:capsuleHotkeyText) { $script:capsuleHotkeyText.Text = [string]$script:hotkeyAskLabel }
+        if ($null -ne $script:tray) {
+            try { $script:tray.Text = ('截图提问 · ' + [string]$script:hotkeyAskLabel) } catch { }
+        }
+        if ($null -ne $script:trayAskItem) {
+            try { $script:trayAskItem.Text = ('截图提问（' + [string]$script:hotkeyAskLabel + '）') } catch { }
+        }
+        Update-HudTooltip
+    } catch {
+        Log ("Update-HotkeyDisplays ERROR: " + $_.Exception.Message)
+    }
+}
+
+# 重新套用主题 / 强调色 / 胶囊文字 / 面板字号（capsule、answer panel、context menu）
+function Apply-Appearance {
+    if ($null -eq $script:ui) { Read-UiConfig | Out-Null }
+    $p = Get-UiPalette
+    $script:palette = $p
+    $script:flatButtonStyle = $null
+    try {
+        if ($null -ne $script:capsuleCard) {
+            $script:capsuleCard.Background = New-SolidBrush ([string]$p.capsuleBg)
+            $script:capsuleCard.BorderBrush = New-SolidBrush ([string]$p.border)
+        }
+        if ($null -ne $script:capsuleLabelText) {
+            $script:capsuleLabelText.Text = [string]$script:ui.capsuleText
+            $script:capsuleLabelText.Foreground = New-SolidBrush ([string]$p.text)
+        }
+        if ($null -ne $script:capsuleHotkeyText) {
+            $script:capsuleHotkeyText.Text = [string]$script:hotkeyAskLabel
+            $script:capsuleHotkeyText.Foreground = New-SolidBrush ([string]$p.chipText)
+        }
+        if ($null -ne $script:capsuleHotkeyChip) { $script:capsuleHotkeyChip.Background = New-SolidBrush ([string]$p.chipBg) }
+        if ($null -ne $script:capsuleIconStroke) { $script:capsuleIconStroke.Stroke = New-SolidBrush ([string]$p.accent) }
+        if ($null -ne $script:capsuleIconFill) { $script:capsuleIconFill.Fill = New-SolidBrush ([string]$p.accent) }
+    } catch { Log ("Apply-Appearance capsule ERROR: " + $_.Exception.Message) }
+
+    try {
+        if ($null -ne $script:answerWin) {
+            if ($null -ne $script:panelBg) {
+                $script:panelBg.Background = New-SolidBrush ([string]$p.bg)
+                $script:panelBg.BorderBrush = New-SolidBrush ([string]$p.border)
+            }
+            if ($null -ne $script:panelShadowBg) { $script:panelShadowBg.Background = New-SolidBrush ([string]$p.bg) }
+            if ($null -ne $script:panelTitleText) { $script:panelTitleText.Foreground = New-SolidBrush ([string]$p.subtext) }
+            if ($null -ne $script:panelTextBox) {
+                $script:panelTextBox.Foreground = New-SolidBrush ([string]$p.text)
+                $script:panelTextBox.FontSize = [double]$script:ui.panelFontSize
+            }
+            foreach ($b in @($script:panelCopyBtn, $script:panelCloseBtn)) {
+                if ($null -ne $b) {
+                    $b.Foreground = New-SolidBrush ([string]$p.subtext)
+                    $b.Style = Get-FlatButtonStyle
+                }
+            }
+            if ($null -ne $script:panelSendBtn) {
+                $script:panelSendBtn.Foreground = New-SolidBrush ([string]$p.accent)
+                $script:panelSendBtn.Style = Get-FlatButtonStyle
+            }
+        }
+    } catch { Log ("Apply-Appearance panel ERROR: " + $_.Exception.Message) }
+
+    if ($null -ne $script:hud) {
+        try {
+            Build-ContextMenu
+            Update-MenuState
+        } catch { Log ("Apply-Appearance menu ERROR: " + $_.Exception.Message) }
+    }
+    Update-HotkeyDisplays
 }
 
 # ----------------------------------------------------------------------------
@@ -846,7 +1146,7 @@ function Restore-StartupSettings {
 # ----------------------------------------------------------------------------
 function Get-FlatButtonStyle {
     if ($null -ne $script:flatButtonStyle) { return $script:flatButtonStyle }
-    $style = [System.Windows.Markup.XamlReader]::Parse(@'
+    $xaml = @'
 <Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
        TargetType="{x:Type Button}">
@@ -887,7 +1187,10 @@ function Get-FlatButtonStyle {
     </Setter.Value>
   </Setter>
 </Style>
-'@)
+'@
+    $pal = Get-UiPalette
+    $xaml = $xaml.Replace('#606060', [string]$pal.subtext).Replace('#F3F3F3', [string]$pal.buttonHover).Replace('#E8E8E8', [string]$pal.buttonPressed)
+    $style = [System.Windows.Markup.XamlReader]::Parse($xaml)
     $script:flatButtonStyle = $style
     return $style
 }
@@ -925,7 +1228,7 @@ function Build-CapsuleWindow {
     $hud.SizeToContent = [System.Windows.SizeToContent]::WidthAndHeight
     $hud.WindowStartupLocation = [System.Windows.WindowStartupLocation]::Manual
     $hud.Cursor = [System.Windows.Input.Cursors]::Hand
-    $hud.ToolTip = '截图提问 · Alt+S'
+    $hud.ToolTip = ('截图提问 · ' + [string]$script:hotkeyAskLabel)
     $hud.FontFamily = $script:UiFontFamily
     Enable-CrispText $hud
     $hud.Opacity = 0.0
@@ -942,16 +1245,16 @@ function Build-CapsuleWindow {
     </Border.Effect>
     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
       <Grid Width="18" Height="18" VerticalAlignment="Center" Margin="0,0,8,0">
-        <Path Stroke="#0F6CBD" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+        <Path x:Name="IconStroke" Stroke="#0F6CBD" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
               StrokeLineJoin="Round" Stretch="None" HorizontalAlignment="Left" VerticalAlignment="Top"
               Data="M 2,6 L 2,2 L 6,2 M 12,2 L 16,2 L 16,6 M 16,12 L 16,16 L 12,16 M 6,16 L 2,16 L 2,12"/>
-        <Path Fill="#0F6CBD" Stretch="None" HorizontalAlignment="Left" VerticalAlignment="Top"
+        <Path x:Name="IconFill" Fill="#0F6CBD" Stretch="None" HorizontalAlignment="Left" VerticalAlignment="Top"
               Data="M 9,7 A 2,2 0 1 0 9,11 A 2,2 0 1 0 9,7 Z"/>
       </Grid>
-      <TextBlock Text="截图提问" FontFamily="Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI"
+      <TextBlock x:Name="CapsuleLabel" Text="截图提问" FontFamily="Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI"
                  FontSize="13.5" Foreground="#1A1A1A" VerticalAlignment="Center"/>
-      <Border Background="#F3F3F3" CornerRadius="4" Padding="6,2,6,2" Margin="10,0,0,0" VerticalAlignment="Center">
-        <TextBlock Text="Alt+S" FontFamily="Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI"
+      <Border x:Name="HotkeyChip" Background="#F3F3F3" CornerRadius="4" Padding="6,2,6,2" Margin="10,0,0,0" VerticalAlignment="Center">
+        <TextBlock x:Name="CapsuleHotkey" Text="Alt+S" FontFamily="Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI"
                    FontSize="10.5" Foreground="#606060"/>
       </Border>
     </StackPanel>
@@ -963,22 +1266,29 @@ function Build-CapsuleWindow {
     $script:hud = $hud
     $script:capsuleRoot = $root
     $script:capsuleCard = $root.FindName('Card')
+    $script:capsuleLabelText = $root.FindName('CapsuleLabel')
+    $script:capsuleHotkeyText = $root.FindName('CapsuleHotkey')
+    $script:capsuleHotkeyChip = $root.FindName('HotkeyChip')
+    $script:capsuleIconStroke = $root.FindName('IconStroke')
+    $script:capsuleIconFill = $root.FindName('IconFill')
 
     $card = $script:capsuleCard
     if ($null -ne $card) {
         $card.Add_MouseEnter({
             try {
                 if ($null -ne $script:capsuleCard) {
-                    $script:capsuleCard.Background = New-SolidBrush '#FFFFFFFF'
-                    $script:capsuleCard.BorderBrush = New-SolidBrush '#33000000'
+                    $hp = if ($null -ne $script:palette) { $script:palette } else { Get-UiPalette }
+                    $script:capsuleCard.Background = New-SolidBrush ([string]$hp.capsuleHoverBg)
+                    $script:capsuleCard.BorderBrush = New-SolidBrush ([string]$hp.borderHover)
                 }
             } catch { Log ("capsule hover ERROR: " + $_.Exception.Message) }
         })
         $card.Add_MouseLeave({
             try {
                 if ($null -ne $script:capsuleCard) {
-                    $script:capsuleCard.Background = New-SolidBrush '#FFFFFFF0'
-                    $script:capsuleCard.BorderBrush = New-SolidBrush '#24000000'
+                    $hp = if ($null -ne $script:palette) { $script:palette } else { Get-UiPalette }
+                    $script:capsuleCard.Background = New-SolidBrush ([string]$hp.capsuleBg)
+                    $script:capsuleCard.BorderBrush = New-SolidBrush ([string]$hp.border)
                 }
             } catch { Log ("capsule hover ERROR: " + $_.Exception.Message) }
         })
@@ -1069,7 +1379,7 @@ function Build-CapsuleWindow {
 # 8) 右键菜单（单张/多张、发送本批、取消本批、选择会话、重置位置、收起胶囊）
 # ----------------------------------------------------------------------------
 function Build-ContextMenu {
-    $menu = [System.Windows.Markup.XamlReader]::Parse(@'
+    $px = @'
 <ContextMenu xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              FontFamily="Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI"
@@ -1102,9 +1412,15 @@ function Build-ContextMenu {
   <Separator/>
   <MenuItem x:Name="MiPicker" Header="选择会话…"/>
   <MenuItem x:Name="MiReset" Header="重置位置"/>
+  <Separator/>
+  <MenuItem x:Name="MiSettings" Header="设置…"/>
+  <MenuItem x:Name="MiHistory" Header="历史记录…"/>
   <MenuItem x:Name="MiHide" Header="收起胶囊"/>
 </ContextMenu>
-'@)
+'@
+    $pal = Get-UiPalette
+    $px = $px.Replace('#1A1A1A', [string]$pal.text).Replace('#FFFFFF', [string]$pal.bg).Replace('#1A000000', [string]$pal.border)
+    $menu = [System.Windows.Markup.XamlReader]::Parse($px)
     $menu.Placement = [System.Windows.Controls.Primitives.PlacementMode]::MousePoint
     $menu.PlacementTarget = $script:hud
     $script:contextMenu = $menu
@@ -1117,6 +1433,8 @@ function Build-ContextMenu {
     $script:miCancel = $menu.FindName('MiCancel')
     $script:miPicker = $menu.FindName('MiPicker')
     $script:miReset = $menu.FindName('MiReset')
+    $script:miSettings = $menu.FindName('MiSettings')
+    $script:miHistory = $menu.FindName('MiHistory')
     $script:miHide = $menu.FindName('MiHide')
     if ($null -eq $script:miSingle) { $script:miSingle = $menu.Items[0] }
     if ($null -eq $script:miBatch) { $script:miBatch = $menu.Items[1] }
@@ -1124,7 +1442,9 @@ function Build-ContextMenu {
     if ($null -eq $script:miCancel) { $script:miCancel = $menu.Items[3] }
     if ($null -eq $script:miPicker) { $script:miPicker = $menu.Items[5] }
     if ($null -eq $script:miReset) { $script:miReset = $menu.Items[6] }
-    if ($null -eq $script:miHide) { $script:miHide = $menu.Items[7] }
+    if ($null -eq $script:miSettings) { $script:miSettings = $menu.Items[8] }
+    if ($null -eq $script:miHistory) { $script:miHistory = $menu.Items[9] }
+    if ($null -eq $script:miHide) { $script:miHide = $menu.Items[10] }
 
     $script:miSingle.Add_Click({
         try { Set-Mode 'single' } catch { Log ("menu single ERROR: " + $_.Exception.Message) }
@@ -1161,6 +1481,26 @@ function Build-ContextMenu {
 
     $script:miReset.Add_Click({
         try { Reset-CapsulePosition } catch { Log ("menu reset ERROR: " + $_.Exception.Message) }
+    })
+    $script:miSettings.Add_Click({
+        try {
+            Log 'menu: 设置 clicked'
+            [void](Start-DelayedAction 160 {
+                try { Show-SettingsWindow } catch { Log ("menu settings delayed ERROR: " + $_.Exception.Message) }
+            })
+        } catch {
+            Log ("menu settings click ERROR: " + $_.Exception.Message)
+        }
+    })
+    $script:miHistory.Add_Click({
+        try {
+            Log 'menu: 历史记录 clicked'
+            [void](Start-DelayedAction 160 {
+                try { Show-HistoryWindow } catch { Log ("menu history delayed ERROR: " + $_.Exception.Message) }
+            })
+        } catch {
+            Log ("menu history click ERROR: " + $_.Exception.Message)
+        }
     })
     $script:miHide.Add_Click({
         try {
@@ -1257,7 +1597,7 @@ function Show-SessionPicker {
 <Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
       Margin="6" Background="Transparent">
-  <Border Background="#FFFFFF" CornerRadius="8" BorderBrush="#1A000000" BorderThickness="1" SnapsToDevicePixels="True">
+  <Border x:Name="PanelShadow" Background="#FFFFFF" CornerRadius="8" BorderBrush="#1A000000" BorderThickness="1" SnapsToDevicePixels="True">
     <Border.Effect>
       <DropShadowEffect BlurRadius="14" ShadowDepth="2" Direction="270" Opacity="0.16" Color="#000000"/>
     </Border.Effect>
@@ -1424,7 +1764,7 @@ function Ensure-AnswerWindow {
       <DropShadowEffect BlurRadius="14" ShadowDepth="2" Direction="270" Opacity="0.16" Color="#000000"/>
     </Border.Effect>
   </Border>
-  <Border Background="#FFFFFF" CornerRadius="8" BorderBrush="#1A000000" BorderThickness="1"
+  <Border x:Name="PanelBg" Background="#FFFFFF" CornerRadius="8" BorderBrush="#1A000000" BorderThickness="1"
           Padding="16,12,16,14" SnapsToDevicePixels="True">
     <Grid>
       <Grid.RowDefinitions>
@@ -1465,6 +1805,10 @@ function Ensure-AnswerWindow {
     $script:panelTextBox = $root.FindName('BodyText')
     $script:panelScroll = $root.FindName('Scroll')
     $script:panelSendBtn = $root.FindName('BtnSend')
+    $script:panelBg = $root.FindName('PanelBg')
+    $script:panelShadowBg = $root.FindName('PanelShadow')
+    $script:panelCopyBtn = $root.FindName('BtnCopy')
+    $script:panelCloseBtn = $root.FindName('BtnClose')
     $btnClose = $root.FindName('BtnClose')
     $btnCopy = $root.FindName('BtnCopy')
 
@@ -1544,6 +1888,10 @@ function Ensure-AnswerWindow {
                 $script:panelTextBox = $null
                 $script:panelScroll = $null
                 $script:panelSendBtn = $null
+                $script:panelBg = $null
+                $script:panelShadowBg = $null
+                $script:panelCopyBtn = $null
+                $script:panelCloseBtn = $null
                 $script:answerRoot = $null
             }
             Log 'panel closed'
@@ -1551,6 +1899,7 @@ function Ensure-AnswerWindow {
     })
 
     Update-MenuState
+    try { Apply-Appearance } catch { Log ("Ensure-AnswerWindow Apply-Appearance ERROR: " + $_.Exception.Message) }
 }
 
 # 用 FormattedText 量每一行（空行跳过），宽度 = ceil(最长行) + 42，夹在 280..620。
@@ -1570,7 +1919,7 @@ function Get-PanelWidthForText {
                 [System.Globalization.CultureInfo]::CurrentUICulture,
                 [System.Windows.FlowDirection]::LeftToRight,
                 $script:panelTypeface,
-                [double]13.0,
+                [double]([int]$script:ui.panelFontSize),
                 $script:panelTextBrush,
                 [double]1.0
             )
@@ -2231,8 +2580,8 @@ function Get-BatchHint {
         "本批已收 $n 张（最多 8）"
         "发往：$title"
         ''
-        '· 继续按 Alt+S 再截一张'
-        '· 右键这个面板 / 点右上「发送」/ Alt+Shift+S = 发走'
+        ('· 继续按 ' + [string]$script:hotkeyAskLabel + ' 再截一张')
+        ('· 右键这个面板 / 点右上「发送」/ ' + [string]$script:hotkeySendLabel + ' = 发走')
         '· 框选时按 Esc、或菜单「取消本批」= 这张/这批不要了'
     )
     return ($lines -join "`r`n")
@@ -2313,6 +2662,8 @@ function Invoke-ShotAsk {
                 Write-TextFile $script:AskRequestFile 'region'
                 Log "ask.request written -> $($script:AskRequestFile) (mode=region)"
                 $title = "截图提问 · ${w}×${h} · $(Get-CurSessionTitle)"
+                $script:lastAskShots = @($path)
+                $script:lastAskTitle = $title
                 Show-AnswerPanel -Text '正在思考…' -Title $title
             }
         } finally {
@@ -2352,6 +2703,8 @@ function Send-Batch {
         $script:askingSince = $now
         Update-MenuState
         $title = "截图提问 · $n 张 · $(Get-CurSessionTitle)"
+        $script:lastAskShots = @($shots)
+        $script:lastAskTitle = $title
         Show-AnswerPanel -Text "已发出 $n 张，正在等回答…" -Title $title
     } catch {
         Log ("send-batch ERROR: " + $_.Exception.Message)
@@ -2395,6 +2748,517 @@ function Set-Mode {
 }
 
 # ----------------------------------------------------------------------------
+# 13b) P1：历史记录
+# ----------------------------------------------------------------------------
+function Read-HistoryItems {
+    $out = New-Object System.Collections.ArrayList
+    try {
+        if (-not [System.IO.File]::Exists($script:HistoryFile)) { return @() }
+        $raw = [System.IO.File]::ReadAllText($script:HistoryFile, [System.Text.Encoding]::UTF8)
+        $raw = ([string]$raw).TrimStart([char]0xFEFF)
+        if ([string]::IsNullOrWhiteSpace($raw)) { return @() }
+        $j = $raw | ConvertFrom-Json
+        if ($null -eq $j) { return @() }
+        foreach ($it in @($j.items)) {
+            if ($null -eq $it) { continue }
+            $t = ''
+            try { $t = [string]$it.text } catch { $t = '' }
+            if ([string]::IsNullOrWhiteSpace($t)) { continue }
+            $imgs = @()
+            try {
+                foreach ($im in @($it.images)) {
+                    if ($null -ne $im -and -not [string]::IsNullOrWhiteSpace([string]$im)) { $imgs += [string]$im }
+                }
+            } catch { $imgs = @() }
+            [void]$out.Add([pscustomobject]@{
+                at = [string]$it.at
+                title = [string]$it.title
+                text = $t
+                images = $imgs
+            })
+        }
+    } catch {
+        Log ("history read ERROR: " + $_.Exception.Message)
+        return @()
+    }
+    return @($out.ToArray())
+}
+
+function Write-HistoryItems {
+    param($Items)
+    try {
+        $payload = [ordered]@{ v = 1; items = @($Items) }
+        $json = $payload | ConvertTo-Json -Depth 8
+        Write-TextFile $script:HistoryFile ([string]$json)
+    } catch {
+        Log ("history write ERROR: " + $_.Exception.Message)
+    }
+}
+
+function Add-HistoryEntry {
+    param([string]$Text, [string]$Title = '')
+    try {
+        $txt = ([string]$Text).Trim()
+        if ($txt.Length -eq 0) { return }
+        if ($null -eq $script:ui) { Read-UiConfig | Out-Null }
+        $items = @(Read-HistoryItems)
+        $imgs = New-Object System.Collections.ArrayList
+        $stamp = (Get-Date).ToString('yyyyMMdd-HHmmssfff')
+        $idx = 0
+        foreach ($src in @($script:lastAskShots)) {
+            try {
+                if ([string]::IsNullOrWhiteSpace([string]$src)) { continue }
+                if (-not [System.IO.File]::Exists([string]$src)) { continue }
+                if (-not [System.IO.Directory]::Exists($script:HistoryDir)) {
+                    [void][System.IO.Directory]::CreateDirectory($script:HistoryDir)
+                }
+                $ext = [System.IO.Path]::GetExtension([string]$src)
+                if ([string]::IsNullOrWhiteSpace($ext)) { $ext = '.png' }
+                $dst = Join-Path $script:HistoryDir ($stamp + '-' + ($idx + 1) + $ext)
+                [System.IO.File]::Copy([string]$src, $dst, $true)
+                [void]$imgs.Add($dst)
+                $idx++
+            } catch {
+                Log ("history image copy ERROR: " + $_.Exception.Message)
+            }
+        }
+        $entry = [pscustomobject]@{
+            at = (Get-Date).ToString('o')
+            title = [string]$Title
+            text = $txt
+            images = @($imgs.ToArray())
+        }
+        $newItems = @($entry) + @($items)
+        $max = [int]$script:ui.historyMax
+        if ($max -lt 1) { $max = 30 }
+        while ($newItems.Count -gt $max) {
+            $drop = $newItems[$newItems.Count - 1]
+            $newItems = @($newItems[0..($newItems.Count - 2)])
+            try {
+                foreach ($im in @($drop.images)) {
+                    if ($im -and [System.IO.File]::Exists([string]$im)) { [System.IO.File]::Delete([string]$im) }
+                }
+            } catch { }
+        }
+        Write-HistoryItems -Items $newItems
+        $script:lastAskShots = @()
+        Log ("history: +1 (" + $txt.Length + " 字) -> " + $script:HistoryFile)
+    } catch {
+        Log ("history add ERROR: " + $_.Exception.Message)
+    }
+}
+
+function Get-UiComboTag {
+    param($Combo)
+    try {
+        if ($null -ne $Combo -and $null -ne $Combo.SelectedItem) { return [string]$Combo.SelectedItem.Tag }
+    } catch { }
+    return ''
+}
+
+function Set-UiComboTag {
+    param($Combo, [string]$Tag)
+    try {
+        if ($null -eq $Combo) { return $false }
+        foreach ($it in @($Combo.Items)) {
+            if ($null -ne $it -and [string]$it.Tag -eq $Tag) { $Combo.SelectedItem = $it; return $true }
+        }
+    } catch { }
+    return $false
+}
+
+function Set-SettingsStatus {
+    param([string]$Message, [string]$Color = '#606060')
+    try {
+        if ($null -ne $script:settingsStatus) {
+            $script:settingsStatus.Text = [string]$Message
+            $script:settingsStatus.Foreground = New-SolidBrush ([string]$Color)
+        }
+    } catch { }
+}
+
+function Show-HistoryWindow {
+    if ($null -ne $script:historyWin) {
+        try { $script:historyWin.Activate() | Out-Null } catch { }
+        return
+    }
+    if ($null -eq $script:ui) { Read-UiConfig | Out-Null }
+    $items = @(Read-HistoryItems)
+    $script:historyItems = $items
+
+    $win = New-Object System.Windows.Window
+    $win.Title = '截图提问 · 历史记录'
+    $win.Width = 780
+    $win.Height = 520
+    $win.MinWidth = 640
+    $win.MinHeight = 400
+    $win.WindowStartupLocation = [System.Windows.WindowStartupLocation]::CenterScreen
+    $win.Topmost = $true
+    $win.ShowInTaskbar = $false
+    $win.FontFamily = $script:UiFontFamily
+    $win.Background = New-SolidBrush '#F7F7F7'
+    Enable-CrispText $win
+
+    try {
+        $root = [System.Windows.Markup.XamlReader]::Parse(@'
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Margin="16">
+  <Grid.RowDefinitions>
+    <RowDefinition Height="Auto"/>
+    <RowDefinition Height="*"/>
+    <RowDefinition Height="Auto"/>
+  </Grid.RowDefinitions>
+  <StackPanel Grid.Row="0" Orientation="Horizontal">
+    <TextBlock Text="历史记录" FontSize="18" FontWeight="SemiBold" Foreground="#1A1A1A" VerticalAlignment="Center"/>
+    <TextBlock x:Name="HistCount" Margin="10,0,0,0" FontSize="12" Foreground="#606060" VerticalAlignment="Bottom"/>
+  </StackPanel>
+  <Grid Grid.Row="1" Margin="0,10,0,0">
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="270"/>
+      <ColumnDefinition Width="*"/>
+    </Grid.ColumnDefinitions>
+    <ListBox x:Name="HistList" Grid.Column="0" FontFamily="Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI"
+             FontSize="12.5" BorderBrush="#D0D0D0" Background="#FFFFFF"/>
+    <TextBox x:Name="HistText" Grid.Column="1" Margin="10,0,0,0" IsReadOnly="True" TextWrapping="Wrap"
+             AcceptsReturn="True" VerticalScrollBarVisibility="Auto" FontFamily="Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI"
+             FontSize="13" BorderBrush="#D0D0D0" Background="#FFFFFF" Padding="8" IsTabStop="False"/>
+  </Grid>
+  <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+    <Button x:Name="BtnHistCopy" Content="复制答案" Width="88" Height="30" Margin="0,0,8,0"/>
+    <Button x:Name="BtnHistShot" Content="打开截图" Width="88" Height="30" Margin="0,0,8,0"/>
+    <Button x:Name="BtnHistClear" Content="清空历史" Width="88" Height="30" Margin="0,0,8,0"/>
+    <Button x:Name="BtnHistClose" Content="关闭" Width="72" Height="30"/>
+  </StackPanel>
+</Grid>
+'@)
+        $win.Content = $root
+        $script:historyWin = $win
+        $script:historyList = $root.FindName('HistList')
+        $script:historyText = $root.FindName('HistText')
+        $script:historyShotBtn = $root.FindName('BtnHistShot')
+        $script:historyCount = $root.FindName('HistCount')
+        $btnCopy = $root.FindName('BtnHistCopy')
+        $btnClear = $root.FindName('BtnHistClear')
+        $btnClose = $root.FindName('BtnHistClose')
+        $btnShot = $script:historyShotBtn
+
+        $script:historyList.Items.Clear()
+        foreach ($it in $items) {
+            $snip = ([string]$it.text -replace '\s+', ' ').Trim()
+            if ($snip.Length -gt 38) { $snip = $snip.Substring(0, 38) + '…' }
+            $ts = ''
+            try { $ts = ([datetime]::Parse([string]$it.at)).ToString('MM-dd HH:mm') } catch { $ts = [string]$it.at }
+            [void]$script:historyList.Items.Add(($ts + '  ' + $snip))
+        }
+        $script:historyCount.Text = ('共 ' + $items.Count + ' 条（最多保留 ' + [string]$script:ui.historyMax + ' 条）')
+        if ($items.Count -eq 0) {
+            $script:historyText.Text = '还没有历史记录。成功收到答案后，会在这里留下答案原文和截图副本。'
+            $script:historyShotBtn.IsEnabled = $false
+        }
+
+        $script:historyList.Add_SelectionChanged({
+            try {
+                $list = $script:historyList
+                if ($null -eq $list) { return }
+                $i = [int]$list.SelectedIndex
+                $arr = @($script:historyItems)
+                if ($i -lt 0 -or $i -ge $arr.Count) {
+                    if ($null -ne $script:historyText) { $script:historyText.Text = '' }
+                    if ($null -ne $script:historyShotBtn) { $script:historyShotBtn.IsEnabled = $false }
+                    return
+                }
+                $it = $arr[$i]
+                if ($null -ne $script:historyText) { $script:historyText.Text = [string]$it.text }
+                $has = $false
+                foreach ($im in @($it.images)) { if ($im -and [System.IO.File]::Exists([string]$im)) { $has = $true; break } }
+                if ($null -ne $script:historyShotBtn) { $script:historyShotBtn.IsEnabled = $has }
+            } catch {
+                Log ("history select ERROR: " + $_.Exception.Message)
+            }
+        })
+
+        $btnCopy.Add_Click({
+            try {
+                if ($null -ne $script:historyText -and -not [string]::IsNullOrEmpty([string]$script:historyText.Text)) {
+                    [System.Windows.Clipboard]::SetText([string]$script:historyText.Text)
+                    Log 'history: answer copied'
+                }
+            } catch { Log ("history copy ERROR: " + $_.Exception.Message) }
+        })
+        $btnShot.Add_Click({
+            try {
+                $i = [int]$script:historyList.SelectedIndex
+                $arr = @($script:historyItems)
+                if ($i -ge 0 -and $i -lt $arr.Count) {
+                    foreach ($im in @($arr[$i].images)) {
+                        if ($im -and [System.IO.File]::Exists([string]$im)) {
+                            [System.Diagnostics.Process]::Start([string]$im) | Out-Null
+                            break
+                        }
+                    }
+                }
+            } catch { Log ("history shot ERROR: " + $_.Exception.Message) }
+        })
+        $btnClear.Add_Click({
+            try {
+                $r = [System.Windows.MessageBox]::Show($script:historyWin, '清空全部历史记录和截图副本？', '截图提问', [System.Windows.MessageBoxButton]::YesNo, [System.Windows.MessageBoxImage]::Question)
+                if ($r -ne [System.Windows.MessageBoxResult]::Yes) { return }
+                foreach ($it in @($script:historyItems)) {
+                    foreach ($im in @($it.images)) {
+                        try { if ($im -and [System.IO.File]::Exists([string]$im)) { [System.IO.File]::Delete([string]$im) } } catch { }
+                    }
+                }
+                $script:historyItems = @()
+                Write-HistoryItems -Items @()
+                $script:historyList.Items.Clear()
+                $script:historyText.Text = '历史记录已清空。'
+                $script:historyCount.Text = '共 0 条'
+                $script:historyShotBtn.IsEnabled = $false
+                Log 'history: cleared'
+            } catch { Log ("history clear ERROR: " + $_.Exception.Message) }
+        })
+        $script:historyList.Add_MouseDoubleClick({
+            try { if ($null -ne $script:historyText) { [System.Windows.Clipboard]::SetText([string]$script:historyText.Text) } } catch { }
+        })
+        $btnClose.Add_Click({
+            try { if ($null -ne $script:historyWin) { $script:historyWin.Close() } } catch { }
+        })
+        $win.Add_Closed({
+            try {
+                $script:historyWin = $null
+                $script:historyList = $null
+                $script:historyText = $null
+                $script:historyShotBtn = $null
+                $script:historyCount = $null
+                Log 'history window closed'
+            } catch { }
+        })
+
+        if ($items.Count -gt 0) { $script:historyList.SelectedIndex = 0 }
+        $win.Show()
+    } catch {
+        Log ("Show-HistoryWindow ERROR: " + $_.Exception.Message)
+        try { $script:historyWin = $null } catch { }
+        throw
+    }
+}
+
+function Show-SettingsWindow {
+    if ($null -ne $script:settingsWin) {
+        try { $script:settingsWin.Activate() | Out-Null } catch { }
+        return
+    }
+    if ($null -eq $script:ui) { Read-UiConfig | Out-Null }
+
+    $win = New-Object System.Windows.Window
+    $win.Title = '截图提问 · 设置'
+    $win.Width = 590
+    $win.Height = 620
+    $win.ResizeMode = [System.Windows.ResizeMode]::NoResize
+    $win.WindowStartupLocation = [System.Windows.WindowStartupLocation]::CenterScreen
+    $win.Topmost = $true
+    $win.ShowInTaskbar = $false
+    $win.FontFamily = $script:UiFontFamily
+    $win.Background = New-SolidBrush '#F7F7F7'
+    Enable-CrispText $win
+
+    try {
+        $root = [System.Windows.Markup.XamlReader]::Parse(@'
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Margin="22,18,22,14" Background="#F7F7F7">
+  <StackPanel>
+    <TextBlock Text="截图提问 · 设置" FontSize="20" FontWeight="SemiBold" Foreground="#1A1A1A"/>
+    <TextBlock Text="保存后立即生效：快捷键会重新注册，外观立即刷新。其他配置（会话、提示词等）见 config.json。" FontSize="11.5" Foreground="#606060" Margin="0,6,0,14" TextWrapping="Wrap"/>
+
+    <TextBlock Text="快捷键" FontSize="13" FontWeight="SemiBold" Foreground="#1A1A1A" Margin="0,0,0,6"/>
+    <Grid>
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="96"/>
+        <ColumnDefinition Width="*"/>
+      </Grid.ColumnDefinitions>
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
+      </Grid.RowDefinitions>
+      <TextBlock Grid.Row="0" Grid.Column="0" Text="截图提问" VerticalAlignment="Center" FontSize="12.5" Foreground="#1A1A1A"/>
+      <TextBox x:Name="HkAsk" Grid.Row="0" Grid.Column="1" Height="28" FontSize="12.5" Margin="0,0,0,6" Padding="6,3"/>
+      <TextBlock Grid.Row="1" Grid.Column="0" Text="发送本批" VerticalAlignment="Center" FontSize="12.5" Foreground="#1A1A1A"/>
+      <TextBox x:Name="HkSend" Grid.Row="1" Grid.Column="1" Height="28" FontSize="12.5" Margin="0,0,0,6" Padding="6,3"/>
+      <TextBlock Grid.Row="2" Grid.Column="1" Text="格式：Alt+S、Ctrl+Alt+Q、F9 …（需至少一个修饰键，F1–F24 除外）" FontSize="11" Foreground="#606060" TextWrapping="Wrap"/>
+    </Grid>
+
+    <TextBlock Text="外观" FontSize="13" FontWeight="SemiBold" Foreground="#1A1A1A" Margin="0,16,0,6"/>
+    <Grid>
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="96"/>
+        <ColumnDefinition Width="*"/>
+      </Grid.ColumnDefinitions>
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
+      </Grid.RowDefinitions>
+      <TextBlock Grid.Row="0" Grid.Column="0" Text="主题" VerticalAlignment="Center" FontSize="12.5" Foreground="#1A1A1A"/>
+      <ComboBox x:Name="CbTheme" Grid.Row="0" Grid.Column="1" Height="28" Width="160" HorizontalAlignment="Left" Margin="0,0,0,6">
+        <ComboBoxItem Content="浅色" Tag="light"/>
+        <ComboBoxItem Content="深色" Tag="dark"/>
+      </ComboBox>
+      <TextBlock Grid.Row="1" Grid.Column="0" Text="强调色" VerticalAlignment="Center" FontSize="12.5" Foreground="#1A1A1A"/>
+      <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" Margin="0,0,0,6">
+        <TextBox x:Name="AccentBox" Width="110" Height="28" FontSize="12.5" Padding="6,3"/>
+        <TextBlock Text="  例如 #0F6CBD" FontSize="11" Foreground="#606060" VerticalAlignment="Center"/>
+      </StackPanel>
+      <TextBlock Grid.Row="2" Grid.Column="0" Text="胶囊文字" VerticalAlignment="Center" FontSize="12.5" Foreground="#1A1A1A"/>
+      <TextBox x:Name="CapsuleTextBox" Grid.Row="2" Grid.Column="1" Height="28" FontSize="12.5" Margin="0,0,0,6" Padding="6,3" MaxLength="16"/>
+      <TextBlock Grid.Row="3" Grid.Column="0" Text="面板字号" VerticalAlignment="Center" FontSize="12.5" Foreground="#1A1A1A"/>
+      <ComboBox x:Name="CbFont" Grid.Row="3" Grid.Column="1" Height="28" Width="100" HorizontalAlignment="Left" Margin="0,0,0,6">
+        <ComboBoxItem Content="12" Tag="12"/>
+        <ComboBoxItem Content="13" Tag="13"/>
+        <ComboBoxItem Content="14" Tag="14"/>
+        <ComboBoxItem Content="15" Tag="15"/>
+        <ComboBoxItem Content="16" Tag="16"/>
+        <ComboBoxItem Content="18" Tag="18"/>
+      </ComboBox>
+      <TextBlock Grid.Row="4" Grid.Column="0" Text="历史保留" VerticalAlignment="Center" FontSize="12.5" Foreground="#1A1A1A"/>
+      <ComboBox x:Name="CbHistory" Grid.Row="4" Grid.Column="1" Height="28" Width="110" HorizontalAlignment="Left">
+        <ComboBoxItem Content="5 条" Tag="5"/>
+        <ComboBoxItem Content="10 条" Tag="10"/>
+        <ComboBoxItem Content="20 条" Tag="20"/>
+        <ComboBoxItem Content="30 条" Tag="30"/>
+        <ComboBoxItem Content="50 条" Tag="50"/>
+        <ComboBoxItem Content="100 条" Tag="100"/>
+      </ComboBox>
+    </Grid>
+
+    <TextBlock x:Name="LblStatus" Margin="0,12,0,0" FontSize="11.5" Foreground="#606060" TextWrapping="Wrap" MinHeight="18"/>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
+      <Button x:Name="BtnDefaults" Content="恢复默认" Width="80" Height="30" Margin="0,0,8,0"/>
+      <Button x:Name="BtnHistory" Content="历史记录…" Width="92" Height="30" Margin="0,0,8,0"/>
+      <Button x:Name="BtnCancel" Content="取消" Width="72" Height="30" Margin="0,0,8,0"/>
+      <Button x:Name="BtnSave" Content="保存并应用" Width="104" Height="30"/>
+    </StackPanel>
+  </StackPanel>
+</Grid>
+'@)
+        $win.Content = $root
+        $script:settingsWin = $win
+        $script:settingsHkAsk = $root.FindName('HkAsk')
+        $script:settingsHkSend = $root.FindName('HkSend')
+        $script:settingsCbTheme = $root.FindName('CbTheme')
+        $script:settingsAccent = $root.FindName('AccentBox')
+        $script:settingsCapsuleText = $root.FindName('CapsuleTextBox')
+        $script:settingsCbFont = $root.FindName('CbFont')
+        $script:settingsCbHistory = $root.FindName('CbHistory')
+        $script:settingsStatus = $root.FindName('LblStatus')
+        $script:settingsSaveBtn = $root.FindName('BtnSave')
+        $btnDefaults = $root.FindName('BtnDefaults')
+        $btnHistory = $root.FindName('BtnHistory')
+        $btnCancel = $root.FindName('BtnCancel')
+
+        $script:settingsHkAsk.Text = [string]$script:ui.hotkeyAsk
+        $script:settingsHkSend.Text = [string]$script:ui.hotkeySend
+        $script:settingsAccent.Text = [string]$script:ui.accent
+        $script:settingsCapsuleText.Text = [string]$script:ui.capsuleText
+        [void](Set-UiComboTag $script:settingsCbTheme ([string]$script:ui.theme))
+        [void](Set-UiComboTag $script:settingsCbFont ([string]$script:ui.panelFontSize))
+        [void](Set-UiComboTag $script:settingsCbHistory ([string]$script:ui.historyMax))
+
+        $script:settingsSaveBtn.Add_Click({
+            try {
+                $specA = ConvertTo-HotkeySpec ([string]$script:settingsHkAsk.Text)
+                if (-not $specA.Ok) { Set-SettingsStatus ('「截图提问」快捷键无效：' + $specA.Error) '#C42B1C'; return }
+                $specB = ConvertTo-HotkeySpec ([string]$script:settingsHkSend.Text)
+                if (-not $specB.Ok) { Set-SettingsStatus ('「发送本批」快捷键无效：' + $specB.Error) '#C42B1C'; return }
+                if ([string]$specA.Label -eq [string]$specB.Label) { Set-SettingsStatus '两个快捷键不能相同。' '#C42B1C'; return }
+
+                $accent = ([string]$script:settingsAccent.Text).Trim()
+                if (-not $accent.StartsWith('#')) { $accent = '#' + $accent }
+                if ($accent -notmatch '^#[0-9a-fA-F]{6}$') { Set-SettingsStatus '强调色需要 #RRGGBB 格式（例如 #0F6CBD）。' '#C42B1C'; return }
+                $accent = $accent.ToUpperInvariant()
+
+                $theme = Get-UiComboTag $script:settingsCbTheme
+                if ($theme -ne 'light' -and $theme -ne 'dark') { $theme = 'light' }
+                $capText = ([string]$script:settingsCapsuleText.Text).Trim()
+                if ([string]::IsNullOrWhiteSpace($capText)) { $capText = [string]$script:UIConfigDefaults.capsuleText }
+                if ($capText.Length -gt 16) { $capText = $capText.Substring(0, 16) }
+                $fs = 0
+                try { $fs = [int](Get-UiComboTag $script:settingsCbFont) } catch { $fs = 0 }
+                if ($fs -lt 11 -or $fs -gt 18) { $fs = [int]$script:UIConfigDefaults.panelFontSize }
+                $hm = 0
+                try { $hm = [int](Get-UiComboTag $script:settingsCbHistory) } catch { $hm = 0 }
+                if ($hm -lt 5 -or $hm -gt 100) { $hm = [int]$script:UIConfigDefaults.historyMax }
+
+                Save-UiConfig @{
+                    hotkeyAsk = [string]$specA.Label
+                    hotkeySend = [string]$specB.Label
+                    theme = $theme
+                    accent = $accent
+                    capsuleText = $capText
+                    panelFontSize = $fs
+                    historyMax = $hm
+                }
+                Read-UiConfig | Out-Null
+                Apply-Appearance
+                $res = Register-Hotkeys
+                Log ("settings saved: hotkeys=" + [string]$specA.Label + " / " + [string]$specB.Label + " theme=" + $theme + " accent=" + $accent + " capsuleText=" + $capText + " fontSize=" + $fs + " historyMax=" + $hm)
+                if (-not $res.ask -or -not $res.send) {
+                    Set-SettingsStatus '已保存，但至少一个热键注册失败（可能被别的程序占用）——换一个再试。' '#C42B1C'
+                    return
+                }
+                try { $script:settingsWin.Close() } catch { }
+            } catch {
+                Log ("settings save ERROR: " + $_.Exception.Message)
+                Set-SettingsStatus ('保存失败：' + $_.Exception.Message) '#C42B1C'
+            }
+        })
+
+        $btnDefaults.Add_Click({
+            try {
+                $d = $script:UIConfigDefaults
+                $script:settingsHkAsk.Text = [string]$d.hotkeyAsk
+                $script:settingsHkSend.Text = [string]$d.hotkeySend
+                $script:settingsAccent.Text = [string]$d.accent
+                $script:settingsCapsuleText.Text = [string]$d.capsuleText
+                [void](Set-UiComboTag $script:settingsCbTheme ([string]$d.theme))
+                [void](Set-UiComboTag $script:settingsCbFont ([string]$d.panelFontSize))
+                [void](Set-UiComboTag $script:settingsCbHistory ([string]$d.historyMax))
+                Set-SettingsStatus '已填入默认值（还没有保存）—— 点「保存并应用」生效。' '#606060'
+            } catch { Log ("settings defaults ERROR: " + $_.Exception.Message) }
+        })
+        $btnHistory.Add_Click({
+            try { Show-HistoryWindow } catch { Log ("settings history ERROR: " + $_.Exception.Message) }
+        })
+        $btnCancel.Add_Click({
+            try { if ($null -ne $script:settingsWin) { $script:settingsWin.Close() } } catch { }
+        })
+        $win.Add_Closed({
+            try {
+                $script:settingsWin = $null
+                $script:settingsHkAsk = $null
+                $script:settingsHkSend = $null
+                $script:settingsCbTheme = $null
+                $script:settingsAccent = $null
+                $script:settingsCapsuleText = $null
+                $script:settingsCbFont = $null
+                $script:settingsCbHistory = $null
+                $script:settingsStatus = $null
+                $script:settingsSaveBtn = $null
+                Log 'settings window closed'
+            } catch { }
+        })
+
+        $win.Show()
+    } catch {
+        Log ("Show-SettingsWindow ERROR: " + $_.Exception.Message)
+        try { $script:settingsWin = $null } catch { }
+        throw
+    }
+}
+
+# ----------------------------------------------------------------------------
 # 14) 全局热键 / WM_HOTKEY / 初始化
 # ----------------------------------------------------------------------------
 function Unregister-Hotkeys {
@@ -2406,6 +3270,45 @@ function Unregister-Hotkeys {
     } catch {
         Log ("UnregisterHotKey ERROR: " + $_.Exception.Message)
     }
+}
+
+function Register-Hotkeys {
+    if ($null -eq $script:ui) { Read-UiConfig | Out-Null }
+    try { Unregister-Hotkeys } catch { }
+    $a = ConvertTo-HotkeySpec ([string]$script:ui.hotkeyAsk)
+    if (-not $a.Ok) {
+        Log ("hotkeyAsk 配置无效（" + $a.Error + "），回退 " + [string]$script:UIConfigDefaults.hotkeyAsk)
+        $a = ConvertTo-HotkeySpec ([string]$script:UIConfigDefaults.hotkeyAsk)
+    }
+    $b = ConvertTo-HotkeySpec ([string]$script:ui.hotkeySend)
+    if (-not $b.Ok) {
+        Log ("hotkeySend 配置无效（" + $b.Error + "），回退 " + [string]$script:UIConfigDefaults.hotkeySend)
+        $b = ConvertTo-HotkeySpec ([string]$script:UIConfigDefaults.hotkeySend)
+    }
+    $script:hotkeyAskLabel = [string]$a.Label
+    $script:hotkeySendLabel = [string]$b.Label
+    $script:hotkeyAskOk = $false
+    $script:hotkeySendOk = $false
+    try {
+        if ($script:hwnd -ne [IntPtr]::Zero) {
+            $script:hotkeyAskOk = [bool][ShotHudNative]::RegisterHotKey($script:hwnd, 0xB001, [uint32]$a.Modifiers, [uint32]$a.Vk)
+        }
+    } catch {
+        $script:hotkeyAskOk = $false
+        Log ("RegisterHotKey " + $a.Label + " ERROR: " + $_.Exception.Message)
+    }
+    Log ("RegisterHotKey " + $a.Label + " = " + [bool]$script:hotkeyAskOk)
+    try {
+        if ($script:hwnd -ne [IntPtr]::Zero) {
+            $script:hotkeySendOk = [bool][ShotHudNative]::RegisterHotKey($script:hwnd, 0xB002, [uint32]$b.Modifiers, [uint32]$b.Vk)
+        }
+    } catch {
+        $script:hotkeySendOk = $false
+        Log ("RegisterHotKey " + $b.Label + " ERROR: " + $_.Exception.Message)
+    }
+    Log ("RegisterHotKey " + $b.Label + " = " + [bool]$script:hotkeySendOk)
+    Update-HotkeyDisplays
+    return @{ ask = $script:hotkeyAskOk; send = $script:hotkeySendOk }
 }
 
 function Initialize-Hud {
@@ -2459,24 +3362,8 @@ function Initialize-Hud {
         Log ("AddHook ERROR: " + $_.Exception.Message)
     }
 
-    # 注册全局热键（失败时仍继续运行；例如已有另一个 HUD 占用热键）
-    $okAltS = $false
-    try {
-        $okAltS = [ShotHudNative]::RegisterHotKey($script:hwnd, 0xB001, [uint32](1 -bor 0x4000), [uint32]0x53)
-    } catch {
-        $okAltS = $false
-        Log ("RegisterHotKey Alt+S ERROR: " + $_.Exception.Message)
-    }
-    Log "RegisterHotKey Alt+S = $([bool]$okAltS)"
-
-    $okAltShiftS = $false
-    try {
-        $okAltShiftS = [ShotHudNative]::RegisterHotKey($script:hwnd, 0xB002, [uint32](1 -bor 4 -bor 0x4000), [uint32]0x53)
-    } catch {
-        $okAltShiftS = $false
-        Log ("RegisterHotKey Alt+Shift+S ERROR: " + $_.Exception.Message)
-    }
-    Log "RegisterHotKey Alt+Shift+S = $([bool]$okAltShiftS)"
+    # 注册全局热键（读 config.json 的 hotkeyAsk / hotkeySend；失败时仍继续运行）
+    $script:lastHotkeyResult = Register-Hotkeys
 
     Update-HudTooltip
     Update-MenuState
@@ -2524,11 +3411,11 @@ function Build-Tray {
             $owned = $false
         }
         $tray.Icon = $icon
-        $tray.Text = '截图提问 · Alt+S'
+        $tray.Text = ('截图提问 · ' + [string]$script:hotkeyAskLabel)
 
         $menu = New-Object System.Windows.Forms.ContextMenuStrip
         $itemAsk = New-Object System.Windows.Forms.ToolStripMenuItem
-        $itemAsk.Text = '截图提问（Alt+S）'
+        $itemAsk.Text = ('截图提问（' + [string]$script:hotkeyAskLabel + '）')
         $itemAsk.Add_Click({
             try { Invoke-ShotAsk } catch { Log ("tray ask ERROR: " + $_.Exception.Message) }
         })
@@ -2537,7 +3424,18 @@ function Build-Tray {
         $itemShow.Add_Click({
             try { Show-Hud } catch { Log ("tray show ERROR: " + $_.Exception.Message) }
         })
+        $itemSettings = New-Object System.Windows.Forms.ToolStripMenuItem
+        $itemSettings.Text = '设置…'
+        $itemSettings.Add_Click({
+            try { Show-SettingsWindow } catch { Log ("tray settings ERROR: " + $_.Exception.Message) }
+        })
+        $itemHistory = New-Object System.Windows.Forms.ToolStripMenuItem
+        $itemHistory.Text = '历史记录…'
+        $itemHistory.Add_Click({
+            try { Show-HistoryWindow } catch { Log ("tray history ERROR: " + $_.Exception.Message) }
+        })
         $sep = New-Object System.Windows.Forms.ToolStripSeparator
+        $sep2 = New-Object System.Windows.Forms.ToolStripSeparator
         $itemExit = New-Object System.Windows.Forms.ToolStripMenuItem
         $itemExit.Text = '退出'
         $itemExit.Add_Click({
@@ -2549,6 +3447,9 @@ function Build-Tray {
         [void]$menu.Items.Add($itemAsk)
         [void]$menu.Items.Add($itemShow)
         [void]$menu.Items.Add($sep)
+        [void]$menu.Items.Add($itemSettings)
+        [void]$menu.Items.Add($itemHistory)
+        [void]$menu.Items.Add($sep2)
         [void]$menu.Items.Add($itemExit)
 
         $tray.ContextMenuStrip = $menu
@@ -2561,6 +3462,7 @@ function Build-Tray {
         $script:trayIcon = $icon
         $script:trayIconOwned = $owned
         $script:trayMenu = $menu
+        $script:trayAskItem = $itemAsk
         Log 'tray icon created'
     } catch {
         Log ("tray create ERROR: " + $_.Exception.Message)
@@ -2584,6 +3486,7 @@ function Close-Tray {
     $owned = $script:trayIconOwned
     $script:trayIcon = $null
     $script:trayIconOwned = $false
+    $script:trayAskItem = $null
     if ($null -ne $icon -and $owned) {
         try { $icon.Dispose() } catch { }
     }
@@ -2598,7 +3501,7 @@ function Hide-Hud {
         if ($null -ne $script:tray) {
             try {
                 # NotifyIcon 只有 ShowBalloonTip(int) 与 ShowBalloonTip(int,string,string,ToolTipIcon) 两个重载
-                $script:tray.ShowBalloonTip(1500, '截图提问', '胶囊已收起，Alt+S 仍然可用。双击托盘图标可以叫回来。', [System.Windows.Forms.ToolTipIcon]::None)
+                $script:tray.ShowBalloonTip(1500, '截图提问', ('胶囊已收起，' + [string]$script:hotkeyAskLabel + ' 仍然可用。双击托盘图标可以叫回来。'), [System.Windows.Forms.ToolTipIcon]::None)
             } catch {
                 Log ("balloon ERROR: " + $_.Exception.Message)
             }
@@ -2650,6 +3553,7 @@ function On-PollTick {
                             if ($txt.Length -eq 0) { $txt = '(空)' }
                             $script:askingSince = [DateTime]::MinValue
                             Update-AnswerPanel $txt
+                            try { Add-HistoryEntry -Text $txt -Title ([string]$script:lastAskTitle) } catch { Log ("history add ERROR: " + $_.Exception.Message) }
                             $done = $true
                         }
                     } catch {
@@ -2730,6 +3634,20 @@ function On-HudClosed {
             $aw.Close()
         }
     } catch { Log ("closed answer ERROR: " + $_.Exception.Message) }
+    try {
+        if ($null -ne $script:settingsWin) {
+            $sw = $script:settingsWin
+            $script:settingsWin = $null
+            $sw.Close()
+        }
+    } catch { Log ("closed settings ERROR: " + $_.Exception.Message) }
+    try {
+        if ($null -ne $script:historyWin) {
+            $hw = $script:historyWin
+            $script:historyWin = $null
+            $hw.Close()
+        }
+    } catch { Log ("closed history ERROR: " + $_.Exception.Message) }
     try { Close-Tray } catch { Log ("closed tray ERROR: " + $_.Exception.Message) }
     try { Remove-PidFile } catch { }
     try {
@@ -2863,7 +3781,7 @@ function Start-SelfTestIfRequested {
         return
     }
 
-    if (-not [string]::IsNullOrWhiteSpace($SelfTestShot)) {
+    if ((-not [string]::IsNullOrWhiteSpace($SelfTestShot)) -and (-not $SelfTestSettings) -and (-not $SelfTestHistory)) {
         $script:selftestPath = [System.IO.Path]::GetFullPath($SelfTestShot)
         $script:selftestOverlayFlag = [bool]$SelfTestOverlay
         $script:selftestTimer = Start-DelayedAction 1200 {
@@ -2945,6 +3863,84 @@ function Start-SelfTestIfRequested {
         return
     }
 
+    if ($SelfTestSettings) {
+        $script:selftestPath = Resolve-OutputPath $SelfTestShot 'selftest-settings.png'
+        $script:selftestTimer = Start-DelayedAction 1200 {
+            try {
+                Show-SettingsWindow
+                $script:selftestPanelRenderTimer = Start-DelayedAction 900 {
+                    try {
+                        if ($null -ne $script:settingsWin) {
+                            $info = Render-WindowToPng -Window $script:settingsWin -Path $script:selftestPath
+                            Write-SelftestLine ("selftest settings: {0}x{1} -> {2}" -f $info.W, $info.H, $script:selftestPath)
+                            Write-SelftestLine ("selftest settings fields: hotkeyAsk=" + [string]$script:settingsHkAsk.Text + " theme=" + (Get-UiComboTag $script:settingsCbTheme) + " accent=" + [string]$script:settingsAccent.Text + " capsuleText=" + [string]$script:settingsCapsuleText.Text + " fontSize=" + (Get-UiComboTag $script:settingsCbFont) + " historyMax=" + (Get-UiComboTag $script:settingsCbHistory))
+                            try {
+                                $pt = $script:settingsSaveBtn.TranslatePoint([System.Windows.Point]::new(0,0), $script:settingsWin)
+                                Write-SelftestLine ("selftest settings layout: win=" + [math]::Round([double]$script:settingsWin.ActualWidth,1) + " root=" + [math]::Round([double]$script:settingsWin.Content.ActualWidth,1) + " saveX=" + [math]::Round([double]$pt.X,1) + " saveW=" + [math]::Round([double]$script:settingsSaveBtn.ActualWidth,1))
+                            } catch { }
+                            try {
+                                # 模拟改值并点「保存并应用」，验证配置落盘 + 立即生效
+                                $script:settingsHkAsk.Text = 'Ctrl+Alt+F12'
+                                $script:settingsHkSend.Text = 'Ctrl+Alt+Shift+F12'
+                                [void](Set-UiComboTag $script:settingsCbTheme 'light')
+                                $script:settingsAccent.Text = '#0E7A0D'
+                                $script:settingsCapsuleText.Text = '测试胶囊'
+                                [void](Set-UiComboTag $script:settingsCbFont '15')
+                                [void](Set-UiComboTag $script:settingsCbHistory '20')
+                                $script:settingsSaveBtn.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent))
+                                Write-SelftestLine ("selftest settings save: closed=" + [bool]($null -eq $script:settingsWin) + " theme=" + [string]$script:ui.theme + " accent=" + [string]$script:ui.accent + " font=" + [string]$script:ui.panelFontSize + " hist=" + [string]$script:ui.historyMax + " hk=" + [string]$script:ui.hotkeyAsk + "/" + [string]$script:ui.hotkeySend + " askOk=" + [bool]$script:hotkeyAskOk + " sendOk=" + [bool]$script:hotkeySendOk)
+                            } catch { Write-SelftestLine ("selftest settings save ERROR: " + $_.Exception.Message) }
+                        } else {
+                            Write-SelftestLine 'selftest ERROR: settings window not created'
+                        }
+                    } catch {
+                        Log ("selftest settings render ERROR: " + $_.Exception.Message)
+                        Write-SelftestLine ("selftest ERROR: " + $_.Exception.Message)
+                    } finally {
+                        try { if ($null -ne $script:settingsWin) { $script:settingsWin.Close() } } catch { }
+                        try { if ($null -ne $script:hud) { $script:hud.Close() } } catch { }
+                    }
+                }
+            } catch {
+                Log ("selftest settings ERROR: " + $_.Exception.Message)
+                Write-SelftestLine ("selftest ERROR: " + $_.Exception.Message)
+                try { if ($null -ne $script:hud) { $script:hud.Close() } } catch { }
+            }
+        }
+        return
+    }
+
+    if ($SelfTestHistory) {
+        $script:selftestPath = Resolve-OutputPath $SelfTestShot 'selftest-history.png'
+        $script:selftestTimer = Start-DelayedAction 1200 {
+            try {
+                Show-HistoryWindow
+                $script:selftestPanelRenderTimer = Start-DelayedAction 900 {
+                    try {
+                        if ($null -ne $script:historyWin) {
+                            $info = Render-WindowToPng -Window $script:historyWin -Path $script:selftestPath
+                            Write-SelftestLine ("selftest history: {0}x{1} -> {2}" -f $info.W, $info.H, $script:selftestPath)
+                            Write-SelftestLine ("selftest history items: " + @($script:historyItems).Count + " listItems=" + $script:historyList.Items.Count)
+                        } else {
+                            Write-SelftestLine 'selftest ERROR: history window not created'
+                        }
+                    } catch {
+                        Log ("selftest history render ERROR: " + $_.Exception.Message)
+                        Write-SelftestLine ("selftest ERROR: " + $_.Exception.Message)
+                    } finally {
+                        try { if ($null -ne $script:historyWin) { $script:historyWin.Close() } } catch { }
+                        try { if ($null -ne $script:hud) { $script:hud.Close() } } catch { }
+                    }
+                }
+            } catch {
+                Log ("selftest history ERROR: " + $_.Exception.Message)
+                Write-SelftestLine ("selftest ERROR: " + $_.Exception.Message)
+                try { if ($null -ne $script:hud) { $script:hud.Close() } } catch { }
+            }
+        }
+        return
+    }
+
     if ($SelfTestMenu) {
         $script:selftestTimer = Start-DelayedAction 1200 {
             try {
@@ -3015,6 +4011,10 @@ $script:selftestAskSeconds = [int]$SelfTestAskSecs
 
 try {
     Restore-StartupSettings
+    try {
+        Read-UiConfig | Out-Null
+        Sync-HotkeyLabels
+    } catch { Log ("startup UI config ERROR: " + $_.Exception.Message) }
 
     try {
         $disp = [System.Windows.Threading.Dispatcher]::CurrentDispatcher
@@ -3031,6 +4031,7 @@ try {
     }
 
     Build-CapsuleWindow
+    try { Apply-Appearance } catch { Log ("startup Apply-Appearance ERROR: " + $_.Exception.Message) }
     Build-Tray
     Update-HudTooltip
     $script:hud.Show()

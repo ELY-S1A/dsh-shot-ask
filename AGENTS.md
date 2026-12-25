@@ -131,7 +131,7 @@ shot-host.log 的自检/装配行
 |---|---|
 | `lib/index.js` | 宿主半边：拉起胶囊、监听 `ask.request`、投递、注册 `shot_answer` 回传工具、写回传路径；带信任栅栏的 `/dsh-shot-ask/*` 路由 |
 | `lib/config.js` | 配置（`$DSH_HOME\shot-ask\config.json`；优先级：环境变量 > 文件 > 默认） |
-| `assets/shot-hud.ps1` | **桌面半边**：Fluent 胶囊 + 托盘 + 框选覆盖层 + 置顶回答面板 + 全局热键 + 会话选择框 |
+| `assets/shot-hud.ps1` | **桌面半边**：Fluent 胶囊 + 托盘 + 框选覆盖层 + 置顶回答面板 + 全局热键 + 会话选择框 + 设置/历史窗口 + 外观/历史 |
 | `assets/shot-full.ps1` | 整屏截图（只被 `shot` 兜底模式用；`region` 模式不用） |
 | `tools/install.ps1` / `uninstall.ps1` | 备用安装/卸载 |
 | `tools/sync.ps1` | 把改动同步进 profile 的拷贝，并检查 BOM 与语法 |
@@ -151,3 +151,23 @@ DSH 大版本升级后，先看 `shot-host.log` 有没有 `==== dsh-shot-ask v�
   `pet-state.json`/`pet-ball.pid`/`pet-host.log`/`pet-ball.log` 改名为 `shot-*`/`shot-hud.*`）。
 - 目标会话 cwd 下的答案文件也从 `pet-answer.txt` 改名为 `shot-answer.txt`（旧文件留在原地，无害）。
 - 环境变量前缀由 `DSHW_PET_` 改为 `DSHW_SHOT_`（例如 `DSHW_SHOT_ASK_SESSION`、`DSHW_SHOT_AUTO_START_BALL`）。
+
+## 10. P1（0.7.0）：设置 / 可配置热键 / 历史 / 外观
+
+- 用户入口：右键胶囊（或托盘）→「设置…」「历史记录…」。设置写进 `config.json` 的 UI 字段：
+  `hotkeyAsk`、`hotkeySend`、`theme`、`accent`、`capsuleText`、`panelFontSize`、`historyMax`。
+  **HUD 直接读 `config.json`**（`Read-UiConfig`）；宿主 `lib/config.js` 不认识这些字段（无影响）。
+  `Save-UiConfig` 是读旧对象→改字段→写回，**会保留 askSession/askPrompt 等宿主字段**，别改成整文件覆盖。
+- 热键：`ConvertTo-HotkeySpec` 解析 `"Alt+S"` → `Register-Hotkeys` 注册 0xB001（主键）/ 0xB002（发送）；
+  日志 `RegisterHotKey <label> = True/False`。改热键后先 `Unregister-Hotkeys` 再注册，立即生效。
+  **不要再写死 "Alt+S"/"Alt+Shift+S" 文案**，统一用 `$script:hotkeyAskLabel` / `$script:hotkeySendLabel`。
+  默认热键被占用时（日志 False）用设置窗口换一个。
+- 外观：`Get-UiPalette` → `Apply-Appearance` 改胶囊、回答面板、右键菜单（主题/强调色/胶囊文字/面板字号）。
+  主题只覆盖这三处；设置/历史窗口保持浅色。`Apply-Appearance` 会重置 `$script:flatButtonStyle` 并重建右键菜单。
+  `Get-PanelWidthForText` 用 `$script:ui.panelFontSize` 量宽（不要写死 13）。
+- 历史：`Add-HistoryEntry` 在 `On-PollTick` 收到答案时调用（用 `$script:lastAskShots`/`$script:lastAskTitle`，
+  这两个在 `Invoke-ShotAsk` 单张 / `Send-Batch` 里设置）。`history.json` 结构 `{v:1, items:[{at,title,text,images}]}`；
+  截图副本在 `history\<stamp>-N.png`；超过 `historyMax` 丢最旧并删副本。
+  `Show-HistoryWindow` 支持复制答案、打开截图、清空历史（MessageBox 确认）。
+- 新自检：`-SelfTestSettings`（会模拟改值并点「保存并应用」→ 改临时 DataDir 的 config.json）、`-SelfTestHistory`。
+  自检截图用 `Render-WindowToPng`；带 Margin 的窗口截图会贴着内容边界（右边看不到留白），屏幕上正常。

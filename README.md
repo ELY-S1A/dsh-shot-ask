@@ -24,8 +24,8 @@
 2. **Alt+S**（或左键点胶囊）→ 屏幕冻结变暗，拖框选一块；松手确认，`Esc`/右键取消
 3. 截图立刻发给会话，右缘弹出置顶面板，先显示「正在思考…」，答案到了直接显示
 4. 面板可拖动标题栏挪位置（会记住）、可「复制」、可 ✕ 收起
-5. **右键胶囊**：选择会话… / 重置位置 / 收起胶囊
-6. **收起 ≠ 退出**：收起只是隐藏，`Alt+S` 仍然可用；双击托盘图标把胶囊叫回来；托盘右键有「退出」
+5. **右键胶囊**：单张/多张模式 / 发送本批 / 取消本批 / 选择会话… / 重置位置 / **设置…** / **历史记录…** / 收起胶囊
+6. **收起 ≠ 退出**：收起只是隐藏，`Alt+S` 仍然可用；双击托盘图标把胶囊叫回来；托盘右键也有设置、历史与退出
 
 ---
 
@@ -39,6 +39,18 @@
 - 回传日志：`shot-host.log` 出现 `shot_answer: 已提交 N 字 -> <路径>`
 - 兜底：如果 `shot_answer` 不可用（tools 服务没就绪或被 preset 限制），提示词里仍保留旧的「把答案原文覆盖写进：<路径>」
 - 面板、HUD、`ask.request` 协议都没变，只是回传方式变了
+
+---
+
+## 0.7.0：设置窗口 / 可配置热键 / 历史记录 / 外观
+
+- **设置…**（右键胶囊或托盘）：在这里改两张全局热键、主题（浅色/深色）、强调色、胶囊文字、面板字号、历史保留条数；
+  点「保存并应用」后立即生效（热键会重新注册，外观立即刷新），不用重启。
+- **历史记录…**（右键胶囊、托盘，或设置窗口里）：最近 N 条答案原文 + 截图副本；可复制答案、打开截图、清空历史。
+  每次成功收到答案自动记一条；历史文件是 `history.json`，截图副本在 `history\` 目录。
+- 热键默认仍是 `Alt+S` / `Alt+Shift+S`，可在设置里改成如 `Ctrl+Alt+Q`、`F9`（需至少一个修饰键，F1–F24 除外）。
+- 主题目前作用于**胶囊、回答面板、右键菜单**；设置/历史窗口保持系统浅色。
+- 这些 UI 字段存储在 `%USERPROFILE%\.dsh\shot-ask\config.json`，HUD 直接读它；其它字段（会话、askPrompt 等）仍由宿主在插件加载时读。
 
 ---
 
@@ -97,8 +109,16 @@ bundle 只在启动时加载。重启后右下角出现胶囊即成功。
 | `askPrompt` | 空 | 回答口径。留空用内置：「看图答题 / 看图排错」通用那句 |
 | `pickWorkspaces` | `[]` | 选择框里只列这几个工作区，留空 = 全部 |
 | `trustedHosts` | `[]` | DSH 部署在非回环地址时才要填 |
+| `hotkeyAsk` | `Alt+S` | 截图提问主热键（设置窗口里改） |
+| `hotkeySend` | `Alt+Shift+S` | 「发送本批」热键 |
+| `theme` | `light` | 外观主题：`light` / `dark`（胶囊、面板、右键菜单） |
+| `accent` | `#0F6CBD` | 强调色（#RRGGBB） |
+| `capsuleText` | `截图提问` | 胶囊上显示的文字（≤16 字） |
+| `panelFontSize` | `13` | 回答面板正文字号（11–18） |
+| `historyMax` | `30` | 历史记录最多保留条数（5–100） |
 
 环境变量同名覆盖：`DSHW_SHOT_ASK_SESSION` / `DSHW_SHOT_AUTO_PICK_NEWEST` / `DSHW_SHOT_ASK_PROMPT` / `DSHW_SHOT_PICK_WORKSPACES`。
+UI 字段（hotkey*/theme/accent/capsuleText/panelFontSize/historyMax）没有环境变量，建议用「设置…」改。
 
 `%USERPROFILE%\.dsh\shot-ask\hud.json` 记胶囊与面板的位置，删掉即复位。
 
@@ -112,7 +132,7 @@ bundle 只在启动时加载。重启后右下角出现胶囊即成功。
 - **答案回传**：0.6.0+ 由模型调用 `shot_answer` 工具提交，宿主写入目标会话 cwd 下的 `shot-answer.txt`；
   工具不可用时退回「模型自己写该文件」。模型既不调工具也不写文件 → 面板等 3 分钟后提示超时；这也可能在该工作目录留下 `shot-answer.txt`。
 - **模型必须能看图**：链路是让 agent `read_image`，不走前端贴图检查，所以模型不支持时**不会弹提示**。
-- **热键写死 Alt+S**：会和别的软件抢；要改得改代码。
+- **热键冲突**：默认 `Alt+S` 可能被别的软件先占；`shot-hud.log` 里 `RegisterHotKey ... = False` 就是没注册上 → 打开「设置…」换一个（保存后会重新注册并显示结果）。
 - **拉起 PowerShell 子进程**（`-ExecutionPolicy Bypass`、无签名、WPF）→ 部分杀软/EDR 会拦。
 - **依赖 DSH 内部接入点**：`sessionQuery.listSessions`、`agents.get`/`agent.followup`（兜底 `sessionController.resolveAgent`）、
   `@deepseek-ai/dsh-llm` 的 `createUserMessage`。0.3.0-rc.2 已没有 `connection.requestRejection`，插件会走自带的回环/同源栅栏（HTTP 路由只是可选入口，核心链路走文件总线，不依赖它）。
@@ -144,6 +164,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\assets\shot-hud.ps1 -Log -
 ... -SelfTestAsk [-SelfTestAskSecs 30]
 # 直接开会话选择框（2 秒后自动关）
 ... -SelfTestPicker
+# 打开设置窗口并渲染截图（会模拟改值并点「保存并应用」→ 会改临时 DataDir 的 config.json）
+... -SelfTestSettings
+# 打开历史记录窗口并渲染截图（用临时 DataDir 里的 history.json）
+... -SelfTestHistory
 ```
 
 ---
