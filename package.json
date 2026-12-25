@@ -1,0 +1,16 @@
+{
+  "name": "dsh-shot-ask",
+  "version": "0.5.2",
+  "description": "截图提问：Alt+S 呼出框选，把选中的屏幕区域发给你指定的 DSH 会话，答案显示在屏幕右缘的置顶浮窗里（Windows only）",
+  "keywords": ["dsh", "dsh-plugin", "deepseek-harness", "screenshot", "screen-capture", "region-select", "windows"],
+  "repository": { "type": "git", "url": "https://github.com/ELY-S1A/dsh-shot-ask" },
+  "homepage": "https://github.com/ELY-S1A/dsh-shot-ask#readme",
+  "author": "ELY-S1A",
+  "type": "module",
+  "main": "lib/index.js",
+  "files": ["lib", "assets", "cordis.patch.yml", "README.md", "AGENTS.md", "LICENSE", "NOTICE"],
+  "engines": { "node": ">=20", "dsh": "^0.3.0-rc.2" },
+  "os": ["win32"],
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
+  "license": "MIT"
+}

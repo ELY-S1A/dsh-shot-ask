@@ -1,0 +1,12 @@
+dsh-shot-ask
+=============
+
+本包为独立实现（clean-room）。
+
+- 宿主半区（lib/*）与桌面半区（assets/shot-hud.ps1、assets/shot-full.ps1）均按行为规格独立重写，不含第三方源码。
+- 早期版本（≤0.4.6）曾基于 dsh-pet（MIT）改造；相关历史版本的上游署名与许可见对应版本。
+- 界面语言参考 Fluent Design，不含任何微软素材。
+
+分发说明
+--------
+本包仅以 zip 形式分发，不作为 npm 包发布。版本见 package.json 的 version。

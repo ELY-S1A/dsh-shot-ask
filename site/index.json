@@ -1,0 +1,38 @@
+{
+  "format": 1,
+  "title": {
+    "en": "dsh-shot-ask",
+    "zh": "截图提问"
+  },
+  "plugins": [
+    {
+      "name": "dsh-shot-ask",
+      "title": {
+        "en": "Screenshot Ask",
+        "zh": "截图提问"
+      },
+      "description": {
+        "en": "Alt+S region screenshot → your DSH session → pinned answer panel.",
+        "zh": "Alt+S 框选屏幕，截图发给指定 DSH 会话，答案显示在置顶浮窗里。"
+      },
+      "icon": "icon.png",
+      "author": "ELY-S1A",
+      "homepage": "https://github.com/ELY-S1A/dsh-shot-ask#readme",
+      "repository": {
+        "url": "https://github.com/ELY-S1A/dsh-shot-ask"
+      },
+      "versions": [
+        {
+          "version": "0.5.2",
+          "publishTimestamp": 1798193390,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": "^0.3.0-rc.2"
+          }
+        }
+      ]
+    }
+  ]
+}

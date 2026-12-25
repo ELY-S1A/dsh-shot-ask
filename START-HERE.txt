@@ -1,0 +1,25 @@
+dsh-shot-ask 0.5.0 —— 先读这里
+==============================
+
+这是一个 DSH 插件：按 Alt+S 框选屏幕 → 截图发给你的 DSH 会话 → 答案显示在置顶浮窗里。
+
+四步（第 4 步别跳过）：
+
+1. 解压到任意目录（**不要**解压到 DSH 安装目录里面）
+2. 装进 DSH —— 二选一：
+   a) 对 DSH 里的 agent 说：「把 <这个目录> 装进我的 desktop profile，装完告诉我什么时候重启」
+      它应该调用 plugin_manager install_bundle file:<这个目录>
+   b) 或者自己跑：
+      powershell -NoProfile -ExecutionPolicy Bypass -File tools\install.ps1
+3. **重启 DSH**（bundle 只在启动时加载）
+4. **右键胶囊 →「选择会话…」选一段会话**（点「取消」或 Esc 可以关掉这个框）
+   插件刻意不猜你要发给谁：没选过就按 Alt+S 只会提示「还没选会话」，
+   不会偷偷把截图塞进你最近在写的那段对话。
+
+重启后右下角应出现白色胶囊「截图提问  Alt+S」，托盘里也有一个图标。
+
+前置条件：Windows 10/11、PowerShell 5.1、DSH 桌面版（验证过 0.3.0-rc.2）、
+目标会话的模型必须支持图片输入（配置里要有 input: [text, image]）。
+
+详细说明看 README.md；
+如果你是 AI agent，先读 AGENTS.md（里面有排障顺序和所有踩过的坑）。
