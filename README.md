@@ -68,12 +68,26 @@
 
 ---
 
+## 0.8.0：适配 DSH 0.4.0-rc.2
+
+- `engines.dsh` 从 `^0.3.0-rc.2` 提到 **`^0.4.0-rc.2`**；0.3.x 用户请继续用 0.7.2（0.8.0 不伪装兼容 0.3）。
+- 0.4.0-rc.2 实机验证通过：host 正常 apply、`sessions.json` 正常（9 段）、
+  `sessionController.resolveAgent` → `agent.followup` 正常、`shot_answer` 工具正常注册并被模型调用、答案成功写回。
+- 0.4 的 `workspace.json` 是 v3（`workspaces` 记录不再有 `path`，改为 `defaultEnvironmentId` + `environments` 表）：
+  我们的读法只用 `title` / `sessionIds` / `global.archivedSessionIds`，这三个字段 v3 都在，会话→工作区名正常；
+  `byPath` 兜底在 v3 下为空（DSH 也已规定成员归属不再取决于目录，这正是期望行为）。
+- 投影缓存 `storages\session_projcache\sessions\*.json` 的路径与字段（`record.rows.title` / `sessionListMetadata.lastPromptAt`）未变，标题与"空会话"过滤正常。
+- `webServer` 路由的默认鉴权是 `required`（0.4 前已如此）：未登录访问 `/dsh-shot-ask/*` 会 401。
+  这些路由只是可选的调试入口（HUD 不走 HTTP），核心链路是 `ask.request` 文件总线，不受影响。
+
+---
+
 ## 前置条件（缺一不可）
 
 | 项 | 要求 |
 |---|---|
 | 系统 | **Windows 10/11**（`package.json` 里 `os: ["win32"]`） |
-| DSH | 带 Web UI 的桌面版，**验证过 0.3.0-rc.2 ~ 0.3.0-rc.5**（`engines.dsh: ^0.3.0-rc.2`） |
+| DSH | 带 Web UI 的桌面版，**验证过 0.4.0-rc.2**（`engines.dsh: ^0.4.0-rc.2`）；0.3.0-rc.2 ~ rc.5 请用 0.7.2 |
 | PowerShell | **5.1**（系统自带；脚本用了 WPF，pwsh 7 不行） |
 | 目标会话的模型 | 必须**支持图片输入**（配置里该模型要有 `input: [text, image]`），且 agent 能调 `read_image`（0.6.0+ 答案由 `shot_answer` 工具回传，不再要求目标会话有写文件工具） |
 
@@ -149,7 +163,7 @@ UI 字段（hotkey*/theme/accent/capsuleText/panelFontSize/historyMax）没有�
 - **热键冲突**：默认 `Alt+S` 可能被别的软件先占；`shot-hud.log` 里 `RegisterHotKey ... = False` 就是没注册上 → 打开「设置…」换一个（保存后会重新注册并显示结果）。
 - **拉起 PowerShell 子进程**（`-ExecutionPolicy Bypass`、无签名、WPF）→ 部分杀软/EDR 会拦。
 - **依赖 DSH 内部接入点**：`sessionQuery.listSessions`、`agents.get`/`agent.followup`（兜底 `sessionController.resolveAgent`）、
-  `@deepseek-ai/dsh-llm` 的 `createUserMessage`。0.3.0-rc.2 已没有 `connection.requestRejection`，插件会走自带的回环/同源栅栏（HTTP 路由只是可选入口，核心链路走文件总线，不依赖它）。
+  `@deepseek-ai/dsh-llm` 的 `createUserMessage`。0.4.0 的 webServer 路由默认要求宿主登录（`auth: 'required'`），未登录 401；HTTP 路由只是可选入口，核心链路走文件总线，不依赖它。
 - 改代码后必须「重装/同步 + 重启 DSH」才生效。
 
 ---

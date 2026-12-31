@@ -138,10 +138,13 @@ shot-host.log 的自检/装配行
 
 ## 8. 兼容性
 
-验证过 **DSH 0.3.0-rc.2 ~ 0.3.0-rc.5 / Windows / PowerShell 5.1**（`package.json` 已声明 `engines.dsh: ^0.3.0-rc.2`）。
+验证过 **DSH 0.4.0-rc.2 / Windows / PowerShell 5.1**（`package.json` 已声明 `engines.dsh: ^0.4.0-rc.2`）。
+0.3.0-rc.2 ~ 0.3.0-rc.5 的最后一版是 0.7.2；0.8.0 起只声明 0.4.x。
 依赖的内部接入点：`sessionQuery.listSessions`、`agents.get`、`sessionController.resolveAgent`、
 `agent.followup`、`@deepseek-ai/dsh-llm` 的 `createUserMessage`、`ctx.tools.register`（shot_answer 工具，0.6.0+）。
-0.3.0-rc.2 已移除 `connection.requestRejection`；HTTP 路由改走插件自带的回环/同源栅栏（核心链路是文件总线，不依赖路由）。
+0.4.0-rc.2 下：`sessionQuery.listSessions` 仍返回 `SessionRecord[]`（`{header,...}`）；`sessionController.resolveAgent` 仍返回 `{agent}|{error}`；
+`agent.followup(createUserMessage(...))` 仍可投递；`ctx.tools.register` 仍接受原始 ToolDefinition；
+`webServer.register` 仍接受 `{kind:'exact', path, handler}`，但默认 `auth: 'required'`（未登录 401）。
 
 DSH 大版本升级后，先看 `shot-host.log` 有没有 `==== dsh-shot-ask v… apply` 和 `服务就绪：HTTP 路由已注册`。
 
@@ -182,3 +185,14 @@ DSH 大版本升级后，先看 `shot-host.log` 有没有 `==== dsh-shot-ask v�
 - 清完更新 `Update-MenuState`；若历史窗口开着会被关掉（避免显示已删数据）。返回的 `@{ok;message;history;files;bytes}` 用来提示。
 - `Get-CacheSummary` 给确认框算数量/体积（`Format-SizeText`）。自检：`-SelfTestClearCache`（造缓存 → 清 → 校验归零/文件消失）。
 - 0.7.2 修正：截图 glob 从 `_ask.png` + `_ask-batch-*.png` 扩为 **`_ask*.png`**，旧版命名 `_ask_20261203_*.png` 的遗留截图也会清掉。
+
+## 12. DSH 0.4 兼容（0.8.0，2026-12-31）
+
+- `engines.dsh: ^0.4.0-rc.2`，实测 0.4.0-rc.2；0.3.x 留在 0.7.2。
+- `workspace.json` 升到 v3：`workspaces` 记录的 `path` 没了，改为 `defaultEnvironmentId` + `tables.environments`。
+  当前 `readWorkspaceInfo` 只用 `title` / `sessionIds` / `global.archivedSessionIds`，v3 都在，正常。
+  `byPath` 在 v3 下为空是**期望行为**（0.4 明确成员归属不再取决于目录）——不要用 environments 反推 byPath 补回去。
+- 投影缓存 `storages\session_projcache\sessions\*.json` 路径和字段（`record.rows.title` / `sessionListMetadata.lastPromptAt`）未变；会话列表 9 段、标题正常。
+- 0.4 下 `sessionController.resolveAgent` 仍可用（返回 `{agent}` / `{error}`）；`agents.get` 找不到时走它。日志 `source=sessionController.resolveAgent` 是正常路径。
+- HTTP 路由：`webServer` 默认 `auth:'required'`（0.2.2-rc.2 起就这样），未登录访问 `/dsh-shot-ask/*` 会 401。它们只是可选调试入口，HUD 与核心链路不走 HTTP。
+- 升级后验证（2026-12-31）：`v0.8.0 apply` → `sessions dump: 9 段` → 投递成功 → `shot_answer: 已提交 2 字` → `shot-answer.txt` = `42`。
